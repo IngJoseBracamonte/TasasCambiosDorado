@@ -1,0 +1,1116 @@
+import { CommonModule } from '@angular/common';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import {
+  BinanceAccount,
+  CashCategory,
+  CashEntryType,
+  CashLedgerEntry,
+  DailyRate,
+  getCurrentCutoffPeriod,
+  getTodayIsoDate,
+  P2pDirection,
+  RemittanceOrder,
+  roundToDecimals,
+} from '../../models/accounting.models';
+import { SupabaseService } from '../../services/supabase.service';
+
+type ControlTab = 'entry' | 'p2p' | 'payout' | 'rates';
+
+interface DailyLedgerGroup {
+  date: string;
+  entries: CashLedgerEntry[];
+  totalIngresos: number;
+  totalEgresos: number;
+}
+
+interface NonVesOrderQueueItem {
+  order: RemittanceOrder;
+  paidAmount: number;
+  remainingAmount: number;
+}
+
+@Component({
+  selector: 'app-caja',
+  standalone: true,
+  imports: [CommonModule, FormsModule],
+  template: `
+    <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 class="text-2xl font-bold text-slate-800">💸 Caja & Operador Control</h1>
+          <p class="text-sm text-slate-500">
+            Libro de Caja estilo AppSheet agrupado por fecha, conversiones P2P (Moneda ↔ USDT), pagos internacionales (≠ VES) y tasas base del día.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          (click)="loadAll()"
+          [disabled]="loading()"
+          class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
+        >
+          {{ loading() ? 'Actualizando...' : 'Actualizar Caja' }}
+        </button>
+      </div>
+
+      @if (errorMessage()) {
+        <div class="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
+          {{ errorMessage() }}
+        </div>
+      }
+
+      @if (successMessage()) {
+        <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
+          {{ successMessage() }}
+        </div>
+      }
+
+      <!-- Paneles rápidos de Operador Control -->
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="border-b border-slate-200 px-4 pt-3 flex flex-wrap gap-2 bg-slate-50">
+          <button
+            type="button"
+            (click)="activeTab.set('entry')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'entry'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            1. Ingreso / Egreso Caja
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('p2p')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'p2p'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            2. Conversión P2P ↔ USDT
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('payout')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'payout'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            3. Pago Internacional (≠ VES)
+            @if (nonVesQueue().length > 0) {
+              <span class="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800">
+                {{ nonVesQueue().length }}
+              </span>
+            }
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('rates')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'rates'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            4. Tasas Base del Día (/ USDT)
+          </button>
+        </div>
+
+        <div class="p-6">
+          <!-- TAB 1: Nuevo Ingreso / Egreso Manual -->
+          @if (activeTab() === 'entry') {
+            <form (ngSubmit)="submitCashEntry()" class="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div>
+                <label for="ce-date" class="block text-xs font-medium text-slate-700 mb-1">Fecha</label>
+                <input
+                  id="ce-date"
+                  type="date"
+                  [ngModel]="entryDate()"
+                  (ngModelChange)="entryDate.set($event)"
+                  name="entryDate"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="ce-cutoff" class="block text-xs font-medium text-slate-700 mb-1">
+                  Fecha de Corte
+                </label>
+                <input
+                  id="ce-cutoff"
+                  type="date"
+                  [ngModel]="entryCutoff()"
+                  (ngModelChange)="entryCutoff.set($event)"
+                  name="entryCutoff"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="ce-category" class="block text-xs font-medium text-slate-700 mb-1">
+                  Categoría
+                </label>
+                <select
+                  id="ce-category"
+                  [ngModel]="entryCategory()"
+                  (ngModelChange)="onEntryCategoryChange($event)"
+                  name="entryCategory"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="GASTO_BANCARIO">GASTO_BANCARIO (ej. 4x1000, 300 CLP)</option>
+                  <option value="AJUSTE">AJUSTE</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="ce-type" class="block text-xs font-medium text-slate-700 mb-1">
+                  Tipo de Movimiento
+                </label>
+                <select
+                  id="ce-type"
+                  [ngModel]="entryType()"
+                  (ngModelChange)="entryType.set($event)"
+                  [disabled]="entryCategory() === 'GASTO_BANCARIO'"
+                  name="entryType"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white disabled:bg-slate-100"
+                >
+                  <option value="EGRESO">EGRESO</option>
+                  <option value="INGRESO">INGRESO</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="ce-account" class="block text-xs font-medium text-slate-700 mb-1">
+                  Moneda Binance
+                </label>
+                <select
+                  id="ce-account"
+                  [ngModel]="entryAccount()"
+                  (ngModelChange)="entryAccount.set($event)"
+                  name="entryAccount"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  @for (acc of accounts(); track acc.code) {
+                    <option [value]="acc.code">{{ acc.code }} — {{ acc.name }}</option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label for="ce-amount" class="block text-xs font-medium text-slate-700 mb-1">
+                  Monto Exacto ({{ entryAccount() }})
+                </label>
+                <input
+                  id="ce-amount"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  [ngModel]="entryAmount()"
+                  (ngModelChange)="entryAmount.set(+$event)"
+                  name="entryAmount"
+                  required
+                  placeholder="Ej. 12000"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div class="md:col-span-2">
+                <label for="ce-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                  Nota / Concepto Exacto
+                </label>
+                <input
+                  id="ce-notes"
+                  type="text"
+                  [ngModel]="entryNotes()"
+                  (ngModelChange)="entryNotes.set($event)"
+                  name="entryNotes"
+                  placeholder="Ej. 4x1000 Bancolombia / Comisión BancoEstado 300 CLP"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div class="md:col-span-4 flex flex-wrap items-center justify-between gap-3">
+                <p class="text-xs text-slate-500">
+                  Los gastos bancarios siempre se registran por su monto exacto como EGRESO (sin autocalcular porcentajes).
+                </p>
+                <button
+                  type="submit"
+                  [disabled]="saving()"
+                  class="px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm transition disabled:opacity-50"
+                >
+                  {{ saving() ? 'Guardando...' : 'Registrar en Caja' }}
+                </button>
+              </div>
+            </form>
+          }
+
+          <!-- TAB 2: Conversión P2P Moneda <-> USDT -->
+          @if (activeTab() === 'p2p') {
+            <form (ngSubmit)="submitP2p()" class="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div>
+                <label for="p2p-date" class="block text-xs font-medium text-slate-700 mb-1">Fecha</label>
+                <input
+                  id="p2p-date"
+                  type="date"
+                  [ngModel]="p2pDate()"
+                  (ngModelChange)="p2pDate.set($event)"
+                  name="p2pDate"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="p2p-cutoff" class="block text-xs font-medium text-slate-700 mb-1">
+                  Fecha de Corte
+                </label>
+                <input
+                  id="p2p-cutoff"
+                  type="date"
+                  [ngModel]="p2pCutoff()"
+                  (ngModelChange)="p2pCutoff.set($event)"
+                  name="p2pCutoff"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="p2p-acc" class="block text-xs font-medium text-slate-700 mb-1">
+                  Moneda Operativa (≠ USDT)
+                </label>
+                <select
+                  id="p2p-acc"
+                  [ngModel]="p2pCurrencyAccount()"
+                  (ngModelChange)="p2pCurrencyAccount.set($event)"
+                  name="p2pCurrencyAccount"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  @for (acc of nonUsdtAccounts(); track acc.code) {
+                    <option [value]="acc.code">{{ acc.code }} — {{ acc.name }}</option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label for="p2p-dir" class="block text-xs font-medium text-slate-700 mb-1">
+                  Dirección del Pase
+                </label>
+                <select
+                  id="p2p-dir"
+                  [ngModel]="p2pDirection()"
+                  (ngModelChange)="p2pDirection.set($event)"
+                  name="p2pDirection"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="TO_USDT">Moneda → USDT (Egreso moneda / Ingreso USDT)</option>
+                  <option value="FROM_USDT">USDT → Moneda (Egreso USDT / Ingreso moneda)</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="p2p-cur-amt" class="block text-xs font-medium text-slate-700 mb-1">
+                  Monto {{ p2pCurrencyAccount() }}
+                </label>
+                <input
+                  id="p2p-cur-amt"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  [ngModel]="p2pCurrencyAmount()"
+                  (ngModelChange)="p2pCurrencyAmount.set(+$event)"
+                  name="p2pCurrencyAmount"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="p2p-usdt-amt" class="block text-xs font-medium text-slate-700 mb-1">
+                  Monto USDT
+                </label>
+                <input
+                  id="p2p-usdt-amt"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  [ngModel]="p2pUsdtAmount()"
+                  (ngModelChange)="p2pUsdtAmount.set(+$event)"
+                  name="p2pUsdtAmount"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div class="md:col-span-2">
+                <label for="p2p-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                  Nota / Referencia Binance P2P
+                </label>
+                <input
+                  id="p2p-notes"
+                  type="text"
+                  [ngModel]="p2pNotes()"
+                  (ngModelChange)="p2pNotes.set($event)"
+                  name="p2pNotes"
+                  placeholder="Ej. Compra P2P BRL a 5.72"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div class="md:col-span-4 flex flex-wrap items-center justify-between gap-3">
+                <div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Tasa implícita referencial:
+                  <strong class="ml-1">
+                    {{ impliedP2pRate() !== null ? (impliedP2pRate() | number: '1.2-4') : '—' }}
+                    {{ p2pCurrencyAccount() }} / USDT
+                  </strong>
+                  (Esta operación fija el promedio ponderado P2P real del día en PostgreSQL).
+                </div>
+
+                <button
+                  type="submit"
+                  [disabled]="saving()"
+                  class="px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm transition disabled:opacity-50"
+                >
+                  {{ saving() ? 'Registrando...' : 'Registrar Conversión P2P' }}
+                </button>
+              </div>
+            </form>
+          }
+
+          <!-- TAB 3: Pago Internacional != VES -->
+          @if (activeTab() === 'payout') {
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div class="space-y-2">
+                <h3 class="text-sm font-semibold text-slate-700">
+                  Órdenes Internacionales Pendientes / Parciales (≠ VES)
+                </h3>
+                @if (nonVesQueue().length === 0) {
+                  <div class="p-6 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-sm text-slate-500 text-center">
+                    No hay órdenes internacionales pendientes de pago.
+                  </div>
+                } @else {
+                  <div class="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                    @for (item of nonVesQueue(); track item.order.id) {
+                      <div
+                        class="p-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between gap-2"
+                        [ngClass]="{
+                          'bg-amber-50/80': selectedIntlOrderId() === item.order.id
+                        }"
+                        (click)="selectIntlOrder(item)"
+                      >
+                        <div>
+                          <div class="text-sm font-semibold text-slate-800">
+                            {{ item.order.origin_account }} → {{ item.order.destination_account }}
+                            <span class="text-xs font-normal text-slate-500">({{ item.order.status }})</span>
+                          </div>
+                          <div class="text-xs text-slate-500">
+                            {{ item.order.operation_date }} · #{{ item.order.id.slice(0, 8) }}
+                            @if (item.order.notes) {
+                              · {{ item.order.notes }}
+                            }
+                          </div>
+                        </div>
+                        <div class="text-right font-mono text-xs">
+                          <div>Sol: {{ item.order.amount_to_deliver_dest | number: '1.2-4' }} {{ item.order.destination_account }}</div>
+                          <div class="text-amber-700 font-semibold">
+                            Rest: {{ item.remainingAmount | number: '1.2-4' }} {{ item.order.destination_account }}
+                          </div>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div>
+                @if (selectedIntlItem(); as sel) {
+                  <form (ngSubmit)="submitIntlPayout()" class="space-y-3 bg-slate-50 p-4 rounded-lg border border-slate-200">
+                    <div class="text-sm font-semibold text-slate-800">
+                      Pagar Orden #{{ sel.order.id.slice(0, 8) }} ({{ sel.order.origin_account }} → {{ sel.order.destination_account }})
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label for="intl-amt" class="block text-xs font-medium text-slate-700 mb-1">
+                          Monto Pago ({{ sel.order.destination_account }})
+                        </label>
+                        <input
+                          id="intl-amt"
+                          type="number"
+                          step="0.0001"
+                          min="0.0001"
+                          [ngModel]="intlPayoutAmount()"
+                          (ngModelChange)="intlPayoutAmount.set(+$event)"
+                          name="intlPayoutAmount"
+                          required
+                          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label for="intl-date" class="block text-xs font-medium text-slate-700 mb-1">
+                          Fecha Pago
+                        </label>
+                        <input
+                          id="intl-date"
+                          type="date"
+                          [ngModel]="intlPayoutDate()"
+                          (ngModelChange)="intlPayoutDate.set($event)"
+                          name="intlPayoutDate"
+                          required
+                          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label for="intl-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                        Referencia de Transferencia
+                      </label>
+                      <input
+                        id="intl-notes"
+                        type="text"
+                        [ngModel]="intlPayoutNotes()"
+                        (ngModelChange)="intlPayoutNotes.set($event)"
+                        name="intlPayoutNotes"
+                        placeholder="Ej. Transferencia BancoEstado / PIX"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                      />
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                      <div>
+                        <label for="intl-fee" class="block text-xs font-medium text-slate-700 mb-1">
+                          Gasto Bancario Exacto (Opcional)
+                        </label>
+                        <input
+                          id="intl-fee"
+                          type="number"
+                          step="0.0001"
+                          min="0"
+                          [ngModel]="intlBankFeeAmount()"
+                          (ngModelChange)="intlBankFeeAmount.set(+$event)"
+                          name="intlBankFeeAmount"
+                          placeholder="Ej. 300"
+                          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label for="intl-fee-acc" class="block text-xs font-medium text-slate-700 mb-1">
+                          Moneda del Gasto
+                        </label>
+                        <select
+                          id="intl-fee-acc"
+                          [ngModel]="intlBankFeeAccount()"
+                          (ngModelChange)="intlBankFeeAccount.set($event)"
+                          name="intlBankFeeAccount"
+                          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        >
+                          @for (acc of accounts(); track acc.code) {
+                            <option [value]="acc.code">{{ acc.code }}</option>
+                          }
+                        </select>
+                      </div>
+                    </div>
+
+                    @if (intlBankFeeAmount() > 0) {
+                      <div>
+                        <label for="intl-fee-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                          Detalle del Gasto Bancario
+                        </label>
+                        <input
+                          id="intl-fee-notes"
+                          type="text"
+                          [ngModel]="intlBankFeeNotes()"
+                          (ngModelChange)="intlBankFeeNotes.set($event)"
+                          name="intlBankFeeNotes"
+                          placeholder="Ej. Comisión BancoEstado 300 CLP"
+                          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                        />
+                      </div>
+                    }
+
+                    <button
+                      type="submit"
+                      [disabled]="saving()"
+                      class="w-full bg-amber-600 hover:bg-amber-700 text-white font-semibold py-2 rounded-lg text-sm transition disabled:opacity-50"
+                    >
+                      {{ saving() ? 'Registrando...' : 'Confirmar Pago Internacional' }}
+                    </button>
+                  </form>
+                } @else {
+                  <div class="p-6 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-sm text-slate-500 text-center">
+                    Selecciona una orden de la lista izquierda para registrar su pago y gasto bancario explícito (ej. 300 CLP BancoEstado).
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
+          <!-- TAB 4: Tasas Base del Día (/ USDT) -->
+          @if (activeTab() === 'rates') {
+            <div class="space-y-5">
+              <form (ngSubmit)="submitDailyRate()" class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+                <div>
+                  <label for="dr-date" class="block text-xs font-medium text-slate-700 mb-1">Fecha Tasa</label>
+                  <input
+                    id="dr-date"
+                    type="date"
+                    [ngModel]="rateDate()"
+                    (ngModelChange)="rateDate.set($event)"
+                    name="rateDate"
+                    required
+                    class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label for="dr-acc" class="block text-xs font-medium text-slate-700 mb-1">Moneda Binance</label>
+                  <select
+                    id="dr-acc"
+                    [ngModel]="rateAccountCode()"
+                    (ngModelChange)="rateAccountCode.set($event)"
+                    name="rateAccountCode"
+                    required
+                    class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    @for (acc of nonUsdtAccounts(); track acc.code) {
+                      <option [value]="acc.code">
+                        {{ acc.code }} (default: {{ acc.default_usdt_rate | number: '1.2-4' }})
+                      </option>
+                    }
+                  </select>
+                </div>
+
+                <div>
+                  <label for="dr-val" class="block text-xs font-medium text-slate-700 mb-1">
+                    Tasa Manual ({{ rateAccountCode() }} / USDT)
+                  </label>
+                  <input
+                    id="dr-val"
+                    type="number"
+                    step="0.0001"
+                    min="0.0001"
+                    [ngModel]="rateValue()"
+                    (ngModelChange)="rateValue.set(+$event)"
+                    name="rateValue"
+                    required
+                    class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  [disabled]="saving()"
+                  class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm transition disabled:opacity-50"
+                >
+                  {{ saving() ? 'Guardando...' : 'Guardar Tasa del Día' }}
+                </button>
+              </form>
+
+              <div class="overflow-x-auto border border-slate-200 rounded-lg">
+                <table class="w-full text-sm text-left">
+                  <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th class="px-4 py-2.5">Fecha</th>
+                      <th class="px-4 py-2.5">Moneda</th>
+                      <th class="px-4 py-2.5 text-right">Tasa Manual (/ USDT)</th>
+                      <th class="px-4 py-2.5">Actualizado</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-200">
+                    @if (dailyRates().length === 0) {
+                      <tr>
+                        <td colspan="4" class="px-4 py-6 text-center text-slate-500 text-sm">
+                          No hay tasas manuales cargadas aún. PostgreSQL usará el promedio P2P del día o la tasa por defecto de binance_accounts.
+                        </td>
+                      </tr>
+                    } @else {
+                      @for (rate of dailyRates(); track rate.id) {
+                        <tr class="hover:bg-slate-50">
+                          <td class="px-4 py-2.5 text-slate-600">{{ rate.rate_date }}</td>
+                          <td class="px-4 py-2.5 font-semibold text-slate-800">{{ rate.account_code }}</td>
+                          <td class="px-4 py-2.5 text-right font-mono font-semibold text-amber-700">
+                            {{ rate.manual_usdt_rate | number: '1.2-4' }}
+                          </td>
+                          <td class="px-4 py-2.5 text-xs text-slate-500">
+                            {{ rate.updated_at | date: 'short' }}
+                          </td>
+                        </tr>
+                      }
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          }
+        </div>
+      </div>
+
+      <!-- Libro de Caja estilo AppSheet agrupado por operation_date -->
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-bold text-slate-800 text-lg">💸 Libro de Caja (Agrupado por Fecha)</h2>
+            <p class="text-xs text-slate-500">
+              Filtra por moneda Binance para ver el total diario exacto de Ingresos y Egresos.
+            </p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <label for="caja-filter" class="text-xs font-medium text-slate-600">Moneda:</label>
+            <select
+              id="caja-filter"
+              [value]="selectedCurrencyFilter()"
+              (change)="onCurrencyFilterChange($event)"
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700"
+            >
+              <option value="ALL">Todas las monedas</option>
+              @for (acc of accounts(); track acc.code) {
+                <option [value]="acc.code">{{ acc.code }}</option>
+              }
+            </select>
+          </div>
+        </div>
+
+        @if (loading()) {
+          <div class="p-8 text-center text-slate-500 text-sm">Cargando movimientos de Caja...</div>
+        } @else if (groupedLedger().length === 0) {
+          <div class="p-8 text-center text-slate-500 text-sm">
+            No hay movimientos en Caja para el filtro seleccionado.
+          </div>
+        } @else {
+          <div class="divide-y divide-slate-200">
+            @for (group of groupedLedger(); track group.date) {
+              <div>
+                <!-- Cabecera estilo AppSheet con fecha y badges de totales diarios -->
+                <div class="px-6 py-3 bg-slate-100/90 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
+                  <span class="font-bold text-slate-800 text-sm">📅 {{ group.date }}</span>
+
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold font-mono">
+                      INGRESOS: {{ group.totalIngresos | number: '1.2-4' }}
+                      @if (selectedCurrencyFilter() !== 'ALL') {
+                        {{ selectedCurrencyFilter() }}
+                      }
+                    </span>
+                    <span class="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-semibold font-mono">
+                      EGRESOS: {{ group.totalEgresos | number: '1.2-4' }}
+                      @if (selectedCurrencyFilter() !== 'ALL') {
+                        {{ selectedCurrencyFilter() }}
+                      }
+                    </span>
+                  </div>
+                </div>
+
+                <div class="overflow-x-auto">
+                  <table class="w-full text-sm text-left">
+                    <thead class="bg-slate-50 text-slate-500 text-xs border-b border-slate-200">
+                      <tr>
+                        <th class="px-4 py-2.5">Fecha</th>
+                        <th class="px-4 py-2.5">Tipo</th>
+                        <th class="px-4 py-2.5 text-right">Monto</th>
+                        <th class="px-4 py-2.5">Ticker</th>
+                        <th class="px-4 py-2.5">Categoría</th>
+                        <th class="px-4 py-2.5">Nota</th>
+                        <th class="px-4 py-2.5">Corte</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      @for (row of group.entries; track row.id) {
+                        <tr class="hover:bg-slate-50">
+                          <td class="px-4 py-2.5 text-slate-500 whitespace-nowrap">{{ row.operation_date }}</td>
+                          <td class="px-4 py-2.5">
+                            <span
+                              class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold"
+                              [ngClass]="
+                                row.entry_type === 'INGRESO'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              "
+                            >
+                              {{ row.entry_type }}
+                            </span>
+                          </td>
+                          <td
+                            class="px-4 py-2.5 text-right font-mono font-semibold whitespace-nowrap"
+                            [ngClass]="row.entry_type === 'INGRESO' ? 'text-emerald-700' : 'text-rose-700'"
+                          >
+                            {{ row.entry_type === 'INGRESO' ? '+' : '-' }}{{ row.amount | number: '1.2-4' }}
+                          </td>
+                          <td class="px-4 py-2.5 font-semibold text-slate-800">{{ row.account_code }}</td>
+                          <td class="px-4 py-2.5">
+                            <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-mono">
+                              {{ row.category }}
+                            </span>
+                          </td>
+                          <td class="px-4 py-2.5 text-xs text-slate-600 max-w-xs truncate">
+                            {{ row.notes || '—' }}
+                          </td>
+                          <td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">
+                            {{ row.cutoff_period }}
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  `,
+})
+export class CajaComponent implements OnInit {
+  private supabase = inject(SupabaseService);
+
+  readonly activeTab = signal<ControlTab>('entry');
+  readonly accounts = signal<BinanceAccount[]>([]);
+  readonly ledger = signal<CashLedgerEntry[]>([]);
+  readonly dailyRates = signal<DailyRate[]>([]);
+  readonly nonVesOrders = signal<RemittanceOrder[]>([]);
+  readonly selectedCurrencyFilter = signal<string>('ALL');
+
+  readonly loading = signal(false);
+  readonly saving = signal(false);
+  readonly errorMessage = signal('');
+  readonly successMessage = signal('');
+
+  // Tab 1: Ingreso / Egreso Caja
+  readonly entryDate = signal(getTodayIsoDate());
+  readonly entryCutoff = signal(getCurrentCutoffPeriod());
+  readonly entryCategory = signal<CashCategory>('GASTO_BANCARIO');
+  readonly entryType = signal<CashEntryType>('EGRESO');
+  readonly entryAccount = signal('COP');
+  readonly entryAmount = signal<number>(0);
+  readonly entryNotes = signal('');
+
+  // Tab 2: Conversión P2P
+  readonly p2pDate = signal(getTodayIsoDate());
+  readonly p2pCutoff = signal(getCurrentCutoffPeriod());
+  readonly p2pCurrencyAccount = signal('BRL');
+  readonly p2pDirection = signal<P2pDirection>('FROM_USDT');
+  readonly p2pCurrencyAmount = signal<number>(0);
+  readonly p2pUsdtAmount = signal<number>(0);
+  readonly p2pNotes = signal('');
+
+  // Tab 3: Pago Internacional != VES
+  readonly selectedIntlOrderId = signal<string | null>(null);
+  readonly intlPayoutAmount = signal<number>(0);
+  readonly intlPayoutDate = signal(getTodayIsoDate());
+  readonly intlPayoutNotes = signal('');
+  readonly intlBankFeeAmount = signal<number>(0);
+  readonly intlBankFeeAccount = signal('CLP');
+  readonly intlBankFeeNotes = signal('');
+
+  // Tab 4: Tasas Base del Día
+  readonly rateDate = signal(getTodayIsoDate());
+  readonly rateAccountCode = signal('COP');
+  readonly rateValue = signal<number>(0);
+
+  readonly nonUsdtAccounts = computed(() =>
+    this.accounts().filter((acc) => acc.code !== 'USDT')
+  );
+
+  readonly impliedP2pRate = computed(() => {
+    const cur = this.p2pCurrencyAmount();
+    const usdt = this.p2pUsdtAmount();
+    if (cur <= 0 || usdt <= 0) {
+      return null;
+    }
+    return roundToDecimals(cur / usdt, 4);
+  });
+
+  readonly filteredLedger = computed(() => {
+    const filter = this.selectedCurrencyFilter();
+    const entries = this.ledger();
+    if (filter === 'ALL') {
+      return entries;
+    }
+    return entries.filter((entry) => entry.account_code === filter);
+  });
+
+  readonly groupedLedger = computed<DailyLedgerGroup[]>(() => {
+    const groupsMap = new Map<string, DailyLedgerGroup>();
+
+    for (const entry of this.filteredLedger()) {
+      let group = groupsMap.get(entry.operation_date);
+      if (!group) {
+        group = {
+          date: entry.operation_date,
+          entries: [],
+          totalIngresos: 0,
+          totalEgresos: 0,
+        };
+        groupsMap.set(entry.operation_date, group);
+      }
+
+      group.entries.push(entry);
+      if (entry.entry_type === 'INGRESO') {
+        group.totalIngresos = roundToDecimals(group.totalIngresos + Number(entry.amount), 4);
+      } else {
+        group.totalEgresos = roundToDecimals(group.totalEgresos + Number(entry.amount), 4);
+      }
+    }
+
+    return Array.from(groupsMap.values()).sort((a, b) => b.date.localeCompare(a.date));
+  });
+
+  readonly nonVesQueue = computed<NonVesOrderQueueItem[]>(() => {
+    const paidByOrder = new Map<string, number>();
+
+    for (const entry of this.ledger()) {
+      if (entry.order_id && entry.entry_type === 'EGRESO' && entry.category === 'PAGO_PAIS') {
+        const prev = paidByOrder.get(entry.order_id) ?? 0;
+        paidByOrder.set(entry.order_id, roundToDecimals(prev + Number(entry.amount), 4));
+      }
+    }
+
+    return this.nonVesOrders().map((order) => {
+      const paid = paidByOrder.get(order.id) ?? 0;
+      const remaining = roundToDecimals(
+        Math.max(0, Number(order.amount_to_deliver_dest) - paid),
+        4
+      );
+      return { order, paidAmount: paid, remainingAmount: remaining };
+    });
+  });
+
+  readonly selectedIntlItem = computed(() => {
+    const id = this.selectedIntlOrderId();
+    if (!id) {
+      return null;
+    }
+    return this.nonVesQueue().find((item) => item.order.id === id) ?? null;
+  });
+
+  async ngOnInit(): Promise<void> {
+    await this.loadAll();
+  }
+
+  onCurrencyFilterChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    this.selectedCurrencyFilter.set(target.value);
+  }
+
+  onEntryCategoryChange(category: CashCategory): void {
+    this.entryCategory.set(category);
+    if (category === 'GASTO_BANCARIO') {
+      this.entryType.set('EGRESO');
+    }
+  }
+
+  selectIntlOrder(item: NonVesOrderQueueItem): void {
+    this.selectedIntlOrderId.set(item.order.id);
+    this.intlPayoutAmount.set(item.remainingAmount > 0 ? item.remainingAmount : item.order.amount_to_deliver_dest);
+    this.intlBankFeeAmount.set(0);
+    this.intlBankFeeAccount.set(item.order.destination_account);
+    this.intlBankFeeNotes.set('');
+    this.intlPayoutNotes.set('');
+  }
+
+  async loadAll(): Promise<void> {
+    this.loading.set(true);
+    this.errorMessage.set('');
+
+    const [accountsRes, ledgerRes, ratesRes, ordersRes] = await Promise.all([
+      this.supabase.getBinanceAccounts(),
+      this.supabase.getCashLedger({ limit: 300 }),
+      this.supabase.getDailyRates(),
+      this.supabase.getOrders({
+        excludeDestinationAccount: 'VES',
+        statuses: ['PENDING', 'PARTIAL'],
+        limit: 100,
+      }),
+    ]);
+
+    this.loading.set(false);
+
+    const firstError =
+      accountsRes.error ?? ledgerRes.error ?? ratesRes.error ?? ordersRes.error;
+    if (firstError) {
+      this.errorMessage.set(`Error cargando datos de Caja: ${firstError.message}`);
+      return;
+    }
+
+    this.accounts.set(accountsRes.data ?? []);
+    this.ledger.set(ledgerRes.data ?? []);
+    this.dailyRates.set(ratesRes.data ?? []);
+    this.nonVesOrders.set(ordersRes.data ?? []);
+
+    if (!this.nonVesOrders().some((o) => o.id === this.selectedIntlOrderId())) {
+      this.selectedIntlOrderId.set(null);
+    }
+  }
+
+  async submitCashEntry(): Promise<void> {
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    if (this.entryAmount() <= 0) {
+      this.errorMessage.set('El monto del movimiento debe ser mayor que cero.');
+      return;
+    }
+
+    const effectiveType: CashEntryType =
+      this.entryCategory() === 'GASTO_BANCARIO' ? 'EGRESO' : this.entryType();
+
+    this.saving.set(true);
+    const { data, error } = await this.supabase.createCashEntry({
+      operation_date: this.entryDate(),
+      cutoff_period: this.entryCutoff(),
+      account_code: this.entryAccount(),
+      entry_type: effectiveType,
+      category: this.entryCategory(),
+      amount: this.entryAmount(),
+      notes: this.entryNotes().trim() || null,
+    });
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo registrar el movimiento en Caja.');
+      return;
+    }
+
+    this.successMessage.set(
+      `${data.entry_type} de ${data.amount} ${data.account_code} (${data.category}) registrado en Caja.`
+    );
+    this.entryAmount.set(0);
+    this.entryNotes.set('');
+    await this.loadAll();
+  }
+
+  async submitP2p(): Promise<void> {
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    if (this.p2pCurrencyAmount() <= 0 || this.p2pUsdtAmount() <= 0) {
+      this.errorMessage.set('Los montos de moneda y USDT deben ser mayores que cero.');
+      return;
+    }
+
+    this.saving.set(true);
+    const { data, error } = await this.supabase.registerP2pConversion({
+      p_operation_date: this.p2pDate(),
+      p_cutoff_period: this.p2pCutoff(),
+      p_currency_account: this.p2pCurrencyAccount(),
+      p_direction: this.p2pDirection(),
+      p_currency_amount: this.p2pCurrencyAmount(),
+      p_usdt_amount: this.p2pUsdtAmount(),
+      p_notes: this.p2pNotes().trim() || null,
+    });
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo registrar la conversión P2P.');
+      return;
+    }
+
+    this.successMessage.set(
+      `Conversión P2P registrada. Tasa implícita oficial en PostgreSQL: ${data.implied_usdt_rate} ${this.p2pCurrencyAccount()} / USDT.`
+    );
+    this.p2pCurrencyAmount.set(0);
+    this.p2pUsdtAmount.set(0);
+    this.p2pNotes.set('');
+    await this.loadAll();
+  }
+
+  async submitIntlPayout(): Promise<void> {
+    const sel = this.selectedIntlItem();
+    if (!sel) {
+      this.errorMessage.set('Selecciona una orden internacional antes de registrar el pago.');
+      return;
+    }
+
+    if (this.intlPayoutAmount() <= 0) {
+      this.errorMessage.set('El monto del pago debe ser mayor que cero.');
+      return;
+    }
+
+    if (this.intlBankFeeAmount() < 0) {
+      this.errorMessage.set('El gasto bancario no puede ser negativo.');
+      return;
+    }
+
+    this.saving.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    const { data, error } = await this.supabase.registerOrderPayout({
+      p_order_id: sel.order.id,
+      p_payout_amount: this.intlPayoutAmount(),
+      p_operation_date: this.intlPayoutDate(),
+      p_cutoff_period: sel.order.cutoff_period,
+      p_bank_fee_amount: this.intlBankFeeAmount() || 0,
+      p_bank_fee_account: this.intlBankFeeAmount() > 0 ? this.intlBankFeeAccount() : null,
+      p_notes: this.intlPayoutNotes().trim() || null,
+      p_bank_fee_notes: this.intlBankFeeAmount() > 0 ? this.intlBankFeeNotes().trim() || null : null,
+    });
+
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo registrar el pago internacional.');
+      return;
+    }
+
+    this.successMessage.set(
+      `Pago internacional registrado. Estado orden #${sel.order.id.slice(0, 8)}: ${data.new_order_status} (Total pagado: ${data.total_paid_dest} ${sel.order.destination_account}).`
+    );
+    this.intlBankFeeAmount.set(0);
+    this.intlBankFeeNotes.set('');
+    this.intlPayoutNotes.set('');
+    await this.loadAll();
+  }
+
+  async submitDailyRate(): Promise<void> {
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    if (this.rateValue() <= 0) {
+      this.errorMessage.set('La tasa manual debe ser mayor que cero.');
+      return;
+    }
+
+    this.saving.set(true);
+    const { data, error } = await this.supabase.upsertDailyRate(
+      this.rateDate(),
+      this.rateAccountCode(),
+      this.rateValue()
+    );
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo guardar la tasa base del día.');
+      return;
+    }
+
+    this.successMessage.set(
+      `Tasa base guardada: ${data.account_code} = ${data.manual_usdt_rate} / USDT (${data.rate_date}).`
+    );
+    this.rateValue.set(0);
+    await this.loadAll();
+  }
+}

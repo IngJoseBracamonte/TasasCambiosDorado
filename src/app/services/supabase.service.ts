@@ -1,32 +1,42 @@
-import { Injectable } from '@angular/core';
-import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
+import { Injectable, signal } from '@angular/core';
+import { createClient, PostgrestError, SupabaseClient, User } from '@supabase/supabase-js';
 import { environment } from '../../environments/environment';
+import {
+  AuditLog,
+  BinanceAccount,
+  CashCategory,
+  CashLedgerEntry,
+  CreateCashEntryDto,
+  CreateRemittanceOrderDto,
+  DailyNetProfit,
+  DailyRate,
+  OrderProfitability,
+  OrderStatus,
+  Profile,
+  RegisterOrderPayoutDto,
+  RegisterOrderPayoutResult,
+  RegisterP2pConversionDto,
+  RegisterP2pConversionResult,
+  RemittanceOrder,
+} from '../models/accounting.models';
 
-export interface Profile {
-  id: string;
-  email: string;
-  role: 'admin' | 'operador';
-  full_name?: string;
+export interface QueryResult<T> {
+  data: T | null;
+  error: PostgrestError | null;
 }
 
-export interface ExchangeRate {
-  id?: string;
-  currency_pair: string;
-  base_rate: number;
-  margin_percent: number;
-  final_rate?: number;
-  created_by?: string;
-  created_at?: string;
+export interface OrdersFilter {
+  destinationAccount?: string;
+  excludeDestinationAccount?: string;
+  statuses?: OrderStatus[];
+  limit?: number;
 }
 
-export interface AuditLog {
-  id: string;
-  user_id: string;
-  tabla: string;
-  accion: string;
-  datos_anteriores: Record<string, unknown> | null;
-  datos_nuevos: Record<string, unknown> | null;
-  created_at: string;
+export interface CashLedgerFilter {
+  accountCode?: string;
+  orderIds?: string[];
+  categories?: CashCategory[];
+  limit?: number;
 }
 
 @Injectable({
@@ -34,17 +44,32 @@ export interface AuditLog {
 })
 export class SupabaseService {
   private supabase: SupabaseClient;
+  readonly currentProfile = signal<Profile | null>(null);
 
   constructor() {
     this.supabase = createClient(environment.supabaseUrl, environment.supabaseAnonKey);
+
+    this.supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session?.user) {
+        this.currentProfile.set(null);
+      } else {
+        void this.getCurrentProfile(true);
+      }
+    });
   }
 
   async signIn(email: string, password: string) {
-    return this.supabase.auth.signInWithPassword({ email, password });
+    const result = await this.supabase.auth.signInWithPassword({ email, password });
+    if (!result.error) {
+      await this.getCurrentProfile(true);
+    }
+    return result;
   }
 
   async signOut() {
-    return this.supabase.auth.signOut();
+    const result = await this.supabase.auth.signOut();
+    this.currentProfile.set(null);
+    return result;
   }
 
   async getCurrentUser(): Promise<User | null> {
@@ -52,36 +77,239 @@ export class SupabaseService {
     return data.user;
   }
 
-  async getCurrentProfile(): Promise<Profile | null> {
+  async getCurrentProfile(forceRefresh = false): Promise<Profile | null> {
     const user = await this.getCurrentUser();
-    if (!user) return null;
+    if (!user) {
+      this.currentProfile.set(null);
+      return null;
+    }
+
+    const cached = this.currentProfile();
+    if (!forceRefresh && cached && cached.id === user.id) {
+      return cached;
+    }
 
     const { data, error } = await this.supabase
       .from('profiles')
-      .select('id, email, role, full_name')
+      .select('id, email, full_name, role, created_at')
       .eq('id', user.id)
       .single();
 
-    if (error) return null;
-    return data as Profile;
+    if (error || !data) {
+      this.currentProfile.set(null);
+      return null;
+    }
+
+    const profile = data as Profile;
+    this.currentProfile.set(profile);
+    return profile;
   }
 
-  async getExchangeRates() {
-    return this.supabase
-      .from('exchange_rates')
-      .select('*')
-      .order('created_at', { ascending: false });
+  async getBinanceAccounts(): Promise<QueryResult<BinanceAccount[]>> {
+    const { data, error } = await this.supabase
+      .from('binance_accounts')
+      .select('code, name, ves_operation, default_usdt_rate, is_active, created_at, updated_at')
+      .eq('is_active', true)
+      .order('code', { ascending: true });
+
+    return { data: (data as BinanceAccount[] | null) ?? null, error };
   }
 
-  async createExchangeRate(rate: Pick<ExchangeRate, 'currency_pair' | 'base_rate' | 'margin_percent'>) {
-    return this.supabase.from('exchange_rates').insert(rate).select().single();
-  }
-
-  async getAuditLogs() {
-    return this.supabase
-      .from('audit_logs')
-      .select('*')
-      .order('created_at', { ascending: false })
+  async getDailyRates(): Promise<QueryResult<DailyRate[]>> {
+    const { data, error } = await this.supabase
+      .from('daily_rates')
+      .select('id, rate_date, account_code, manual_usdt_rate, updated_by, updated_at')
+      .order('rate_date', { ascending: false })
+      .order('account_code', { ascending: true })
       .limit(100);
+
+    return { data: (data as DailyRate[] | null) ?? null, error };
+  }
+
+  async upsertDailyRate(
+    rateDate: string,
+    accountCode: string,
+    manualUsdtRate: number
+  ): Promise<QueryResult<DailyRate>> {
+    const { data, error } = await this.supabase
+      .from('daily_rates')
+      .upsert(
+        {
+          rate_date: rateDate,
+          account_code: accountCode,
+          manual_usdt_rate: manualUsdtRate,
+        },
+        { onConflict: 'rate_date,account_code' }
+      )
+      .select('id, rate_date, account_code, manual_usdt_rate, updated_by, updated_at')
+      .single();
+
+    return { data: (data as DailyRate | null) ?? null, error };
+  }
+
+  async getOrders(filters: OrdersFilter = {}): Promise<QueryResult<RemittanceOrder[]>> {
+    let query = this.supabase
+      .from('remittance_orders')
+      .select(
+        'id, operation_date, cutoff_period, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+      )
+      .order('operation_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(filters.limit ?? 100);
+
+    if (filters.destinationAccount) {
+      query = query.eq('destination_account', filters.destinationAccount);
+    }
+
+    if (filters.excludeDestinationAccount) {
+      query = query.neq('destination_account', filters.excludeDestinationAccount);
+    }
+
+    if (filters.statuses && filters.statuses.length > 0) {
+      query = query.in('status', filters.statuses);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as RemittanceOrder[] | null) ?? null, error };
+  }
+
+  async createOrder(dto: CreateRemittanceOrderDto): Promise<QueryResult<RemittanceOrder>> {
+    const { data, error } = await this.supabase
+      .from('remittance_orders')
+      .insert({
+        operation_date: dto.operation_date,
+        cutoff_period: dto.cutoff_period,
+        origin_account: dto.origin_account,
+        destination_account: dto.destination_account,
+        bot_quote_mode: dto.bot_quote_mode,
+        bot_quote_value: dto.bot_quote_value,
+        amount_received_origin: dto.amount_received_origin,
+        amount_to_deliver_dest: dto.amount_to_deliver_dest,
+        notes: dto.notes ?? null,
+      })
+      .select(
+        'id, operation_date, cutoff_period, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+      )
+      .single();
+
+    return { data: (data as RemittanceOrder | null) ?? null, error };
+  }
+
+  async getCashLedger(filters: CashLedgerFilter = {}): Promise<QueryResult<CashLedgerEntry[]>> {
+    let query = this.supabase
+      .from('cash_ledger')
+      .select(
+        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, notes, created_by, created_at'
+      )
+      .order('operation_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(filters.limit ?? 200);
+
+    if (filters.accountCode) {
+      query = query.eq('account_code', filters.accountCode);
+    }
+
+    if (filters.orderIds && filters.orderIds.length > 0) {
+      query = query.in('order_id', filters.orderIds);
+    }
+
+    if (filters.categories && filters.categories.length > 0) {
+      query = query.in('category', filters.categories);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as CashLedgerEntry[] | null) ?? null, error };
+  }
+
+  async createCashEntry(dto: CreateCashEntryDto): Promise<QueryResult<CashLedgerEntry>> {
+    const { data, error } = await this.supabase
+      .from('cash_ledger')
+      .insert({
+        operation_date: dto.operation_date,
+        cutoff_period: dto.cutoff_period,
+        account_code: dto.account_code,
+        entry_type: dto.entry_type,
+        category: dto.category,
+        amount: dto.amount,
+        usdt_pair_amount: dto.usdt_pair_amount ?? null,
+        order_id: dto.order_id ?? null,
+        notes: dto.notes ?? null,
+      })
+      .select(
+        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, notes, created_by, created_at'
+      )
+      .single();
+
+    return { data: (data as CashLedgerEntry | null) ?? null, error };
+  }
+
+  async registerP2pConversion(
+    dto: RegisterP2pConversionDto
+  ): Promise<QueryResult<RegisterP2pConversionResult>> {
+    const { data, error } = await this.supabase.rpc('register_p2p_conversion', {
+      p_operation_date: dto.p_operation_date,
+      p_cutoff_period: dto.p_cutoff_period,
+      p_currency_account: dto.p_currency_account,
+      p_direction: dto.p_direction,
+      p_currency_amount: dto.p_currency_amount,
+      p_usdt_amount: dto.p_usdt_amount,
+      p_notes: dto.p_notes ?? null,
+    });
+
+    const rows = data as RegisterP2pConversionResult[] | null;
+    return { data: rows && rows.length > 0 ? rows[0] : null, error };
+  }
+
+  async registerOrderPayout(
+    dto: RegisterOrderPayoutDto
+  ): Promise<QueryResult<RegisterOrderPayoutResult>> {
+    const { data, error } = await this.supabase.rpc('register_order_payout', {
+      p_order_id: dto.p_order_id,
+      p_payout_amount: dto.p_payout_amount,
+      p_operation_date: dto.p_operation_date,
+      p_cutoff_period: dto.p_cutoff_period ?? null,
+      p_bank_fee_amount: dto.p_bank_fee_amount ?? 0,
+      p_bank_fee_account: dto.p_bank_fee_account ?? null,
+      p_notes: dto.p_notes ?? null,
+      p_bank_fee_notes: dto.p_bank_fee_notes ?? null,
+    });
+
+    const rows = data as RegisterOrderPayoutResult[] | null;
+    return { data: rows && rows.length > 0 ? rows[0] : null, error };
+  }
+
+  async getOrderProfitability(): Promise<QueryResult<OrderProfitability[]>> {
+    const { data, error } = await this.supabase
+      .from('v_order_profitability')
+      .select(
+        'order_id, operation_date, cutoff_period, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at'
+      )
+      .order('operation_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    return { data: (data as OrderProfitability[] | null) ?? null, error };
+  }
+
+  async getDailyNetProfit(): Promise<QueryResult<DailyNetProfit[]>> {
+    const { data, error } = await this.supabase
+      .from('v_daily_net_profit')
+      .select(
+        'operation_date, cutoff_period, orders_count, volume_usdt, gross_profit_usdt, total_bank_fees_usdt, net_profit_usdt, net_margin_pct'
+      )
+      .order('operation_date', { ascending: false })
+      .limit(100);
+
+    return { data: (data as DailyNetProfit[] | null) ?? null, error };
+  }
+
+  async getAuditLogs(limit = 100): Promise<QueryResult<AuditLog[]>> {
+    const { data, error } = await this.supabase
+      .from('audit_logs')
+      .select('id, user_id, tabla, accion, datos_anteriores, datos_nuevos, created_at')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as AuditLog[] | null) ?? null, error };
   }
 }

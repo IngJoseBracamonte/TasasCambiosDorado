@@ -1,62 +1,347 @@
 -- ============================================================================
--- TasasCambiosDorado - Esquema inicial para Supabase (PostgreSQL)
+-- TasasCambiosDorado — Esquema Contable Oficial Opción A (Supabase / PostgreSQL)
+-- Arquitectura: Caja Binance + Costo Real Diario en USDT + Ingeniería Inversa
+-- Idempotente y listo para ejecutar en el SQL Editor de Supabase.
 -- ============================================================================
 
--- 1. Tabla de perfiles vinculada a auth.users
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- ============================================================================
+-- 1. PERFILES DE USUARIO Y ROLES (public.profiles)
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
   full_name TEXT,
-  role TEXT NOT NULL DEFAULT 'operador' CHECK (role IN ('admin', 'operador')),
+  role TEXT NOT NULL DEFAULT 'atencion_cliente',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migración idempotente de constraint de roles (compatibilidad con esquema previo)
+DO $$
+DECLARE
+  v_conname TEXT;
+BEGIN
+  -- Migrar rol legado 'operador' si existiera
+  UPDATE public.profiles
+  SET role = 'atencion_cliente'
+  WHERE role = 'operador';
+
+  -- Eliminar cualquier CHECK previo sobre la columna role
+  FOR v_conname IN
+    SELECT c.conname
+    FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    WHERE c.conrelid = 'public.profiles'::regclass
+      AND c.contype = 'c'
+      AND a.attname = 'role'
+  LOOP
+    EXECUTE format('ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS %I', v_conname);
+  END LOOP;
+
+  ALTER TABLE public.profiles
+    ALTER COLUMN role SET DEFAULT 'atencion_cliente';
+
+  ALTER TABLE public.profiles
+    ADD CONSTRAINT profiles_role_check
+    CHECK (role IN ('admin', 'atencion_cliente', 'operador_bs', 'operador_control'));
+END $$;
+
+-- Función auxiliar sin recursión RLS para obtener el rol del usuario autenticado
+CREATE OR REPLACE FUNCTION public.current_user_role()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT p.role
+  FROM public.profiles p
+  WHERE p.id = auth.uid();
+$$;
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Usuarios pueden ver su propio perfil"
-  ON public.profiles FOR SELECT
-  USING (auth.uid() = id);
+DROP POLICY IF EXISTS "Usuarios pueden ver su propio perfil" ON public.profiles;
+DROP POLICY IF EXISTS "Admins pueden ver todos los perfiles" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_select_own_or_admin" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_insert_admin" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_update_admin" ON public.profiles;
+DROP POLICY IF EXISTS "profiles_delete_admin" ON public.profiles;
 
-CREATE POLICY "Admins pueden ver todos los perfiles"
+CREATE POLICY "profiles_select_own_or_admin"
   ON public.profiles FOR SELECT
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid() AND p.role = 'admin'
-    )
-  );
+  TO authenticated
+  USING (auth.uid() = id OR public.current_user_role() = 'admin');
 
--- 2. Tabla de tasas de cambio con cálculo confiable en PostgreSQL
-CREATE TABLE IF NOT EXISTS public.exchange_rates (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  currency_pair TEXT NOT NULL,
-  base_rate NUMERIC(14, 4) NOT NULL CHECK (base_rate > 0),
-  margin_percent NUMERIC(6, 2) NOT NULL DEFAULT 0,
-  final_rate NUMERIC(14, 4) GENERATED ALWAYS AS (
-    ROUND(base_rate + (base_rate * margin_percent / 100.0), 4)
-  ) STORED,
-  created_by UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE POLICY "profiles_insert_admin"
+  ON public.profiles FOR INSERT
+  TO authenticated
+  WITH CHECK (public.current_user_role() = 'admin');
+
+CREATE POLICY "profiles_update_admin"
+  ON public.profiles FOR UPDATE
+  TO authenticated
+  USING (public.current_user_role() = 'admin')
+  WITH CHECK (public.current_user_role() = 'admin');
+
+CREATE POLICY "profiles_delete_admin"
+  ON public.profiles FOR DELETE
+  TO authenticated
+  USING (public.current_user_role() = 'admin');
+
+-- ============================================================================
+-- 2. CUENTAS / CAJAS BINANCE (public.binance_accounts)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.binance_accounts (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  ves_operation TEXT NOT NULL DEFAULT 'MULTIPLY'
+    CHECK (ves_operation IN ('MULTIPLY', 'DIVIDE')),
+  default_usdt_rate NUMERIC(14, 4) NOT NULL CHECK (default_usdt_rate > 0),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-ALTER TABLE public.exchange_rates ENABLE ROW LEVEL SECURITY;
+-- Semillas iniciales oficiales de Binance (idempotentes)
+INSERT INTO public.binance_accounts (code, name, ves_operation, default_usdt_rate)
+VALUES
+  ('USDT',    'Tether (USDT)',                 'MULTIPLY',    1.0000),
+  ('VES',     'Bolívares (VES)',               'MULTIPLY', 1080.0000),
+  ('COP',     'Pesos Colombianos (COP)',       'DIVIDE',   3500.0000),
+  ('PEN',     'Soles Peruanos (PEN)',          'MULTIPLY',    3.5200),
+  ('CLP',     'Pesos Chilenos (CLP)',          'MULTIPLY', 1050.0000),
+  ('BRL',     'Reales Brasileños (BRL)',       'MULTIPLY',    5.7500),
+  ('MXN',     'Pesos Mexicanos (MXN)',         'MULTIPLY',   25.0000),
+  ('EUR',     'Euros (EUR)',                   'MULTIPLY',    1.0000),
+  ('USD-USA', 'Dólares USA / Zelle (USD-USA)', 'MULTIPLY',    1.0000),
+  ('USD-PER', 'Dólares Perú (USD-PER)',        'MULTIPLY',    1.0400),
+  ('USD-ECU', 'Dólares Ecuador (USD-ECU)',     'MULTIPLY',    1.0000)
+ON CONFLICT (code) DO NOTHING;
 
-CREATE POLICY "Usuarios autenticados pueden leer tasas"
-  ON public.exchange_rates FOR SELECT
+ALTER TABLE public.binance_accounts ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "binance_accounts_select_authenticated" ON public.binance_accounts;
+DROP POLICY IF EXISTS "binance_accounts_insert_admin" ON public.binance_accounts;
+DROP POLICY IF EXISTS "binance_accounts_update_admin" ON public.binance_accounts;
+DROP POLICY IF EXISTS "binance_accounts_delete_admin" ON public.binance_accounts;
+
+CREATE POLICY "binance_accounts_select_authenticated"
+  ON public.binance_accounts FOR SELECT
   TO authenticated
-  USING (true);
+  USING (public.current_user_role() IN ('admin', 'atencion_cliente', 'operador_bs', 'operador_control'));
 
-CREATE POLICY "Admins y operadores pueden registrar tasas"
-  ON public.exchange_rates FOR INSERT
+CREATE POLICY "binance_accounts_insert_admin"
+  ON public.binance_accounts FOR INSERT
+  TO authenticated
+  WITH CHECK (public.current_user_role() = 'admin');
+
+CREATE POLICY "binance_accounts_update_admin"
+  ON public.binance_accounts FOR UPDATE
+  TO authenticated
+  USING (public.current_user_role() = 'admin')
+  WITH CHECK (public.current_user_role() = 'admin');
+
+CREATE POLICY "binance_accounts_delete_admin"
+  ON public.binance_accounts FOR DELETE
+  TO authenticated
+  USING (public.current_user_role() = 'admin');
+
+-- ============================================================================
+-- 3. TASAS MANUALES DIARIAS DE RESPALDO (public.daily_rates)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.daily_rates (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rate_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  account_code TEXT NOT NULL REFERENCES public.binance_accounts(code) ON UPDATE CASCADE,
+  manual_usdt_rate NUMERIC(14, 4) NOT NULL CHECK (manual_usdt_rate > 0),
+  updated_by UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_daily_rates_date_account UNIQUE (rate_date, account_code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_rates_account_date
+  ON public.daily_rates (account_code, rate_date DESC);
+
+ALTER TABLE public.daily_rates ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "daily_rates_select_authenticated" ON public.daily_rates;
+DROP POLICY IF EXISTS "daily_rates_insert_admin_control" ON public.daily_rates;
+DROP POLICY IF EXISTS "daily_rates_update_admin_control" ON public.daily_rates;
+DROP POLICY IF EXISTS "daily_rates_delete_admin" ON public.daily_rates;
+
+CREATE POLICY "daily_rates_select_authenticated"
+  ON public.daily_rates FOR SELECT
+  TO authenticated
+  USING (public.current_user_role() IN ('admin', 'atencion_cliente', 'operador_bs', 'operador_control'));
+
+CREATE POLICY "daily_rates_insert_admin_control"
+  ON public.daily_rates FOR INSERT
+  TO authenticated
+  WITH CHECK (public.current_user_role() IN ('admin', 'operador_control'));
+
+CREATE POLICY "daily_rates_update_admin_control"
+  ON public.daily_rates FOR UPDATE
+  TO authenticated
+  USING (public.current_user_role() IN ('admin', 'operador_control'))
+  WITH CHECK (public.current_user_role() IN ('admin', 'operador_control'));
+
+CREATE POLICY "daily_rates_delete_admin"
+  ON public.daily_rates FOR DELETE
+  TO authenticated
+  USING (public.current_user_role() = 'admin');
+
+-- ============================================================================
+-- 4. ÓRDENES DE REMESA (public.remittance_orders)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.remittance_orders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  operation_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  cutoff_period DATE NOT NULL DEFAULT DATE_TRUNC('month', CURRENT_DATE)::DATE,
+  origin_account TEXT NOT NULL REFERENCES public.binance_accounts(code) ON UPDATE CASCADE,
+  destination_account TEXT NOT NULL REFERENCES public.binance_accounts(code) ON UPDATE CASCADE,
+  bot_quote_mode TEXT NOT NULL CHECK (bot_quote_mode IN ('RATE', 'FIXED_FEE', 'PERCENTAGE')),
+  bot_quote_value NUMERIC(14, 4) NOT NULL CHECK (bot_quote_value >= 0),
+  amount_received_origin NUMERIC(14, 4) NOT NULL CHECK (amount_received_origin > 0),
+  amount_to_deliver_dest NUMERIC(14, 4) NOT NULL CHECK (amount_to_deliver_dest > 0),
+  status TEXT NOT NULL DEFAULT 'PENDING'
+    CHECK (status IN ('PENDING', 'PARTIAL', 'COMPLETED', 'CANCELLED')),
+  notes TEXT,
+  created_by UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_remittance_orders_diff_accounts CHECK (origin_account <> destination_account),
+  CONSTRAINT chk_remittance_orders_rate_positive CHECK (bot_quote_mode <> 'RATE' OR bot_quote_value > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_remittance_orders_date_cutoff
+  ON public.remittance_orders (operation_date, cutoff_period);
+
+CREATE INDEX IF NOT EXISTS idx_remittance_orders_dest_status
+  ON public.remittance_orders (destination_account, status);
+
+ALTER TABLE public.remittance_orders ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "remittance_orders_select_by_role" ON public.remittance_orders;
+DROP POLICY IF EXISTS "remittance_orders_insert_atencion_admin" ON public.remittance_orders;
+DROP POLICY IF EXISTS "remittance_orders_update_admin" ON public.remittance_orders;
+DROP POLICY IF EXISTS "remittance_orders_delete_admin" ON public.remittance_orders;
+
+CREATE POLICY "remittance_orders_select_by_role"
+  ON public.remittance_orders FOR SELECT
+  TO authenticated
+  USING (
+    public.current_user_role() IN ('admin', 'atencion_cliente', 'operador_control')
+    OR (public.current_user_role() = 'operador_bs' AND destination_account = 'VES')
+  );
+
+CREATE POLICY "remittance_orders_insert_atencion_admin"
+  ON public.remittance_orders FOR INSERT
   TO authenticated
   WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid() AND p.role IN ('admin', 'operador')
+    public.current_user_role() = 'admin'
+    OR (public.current_user_role() = 'atencion_cliente' AND created_by = auth.uid())
+  );
+
+CREATE POLICY "remittance_orders_update_admin"
+  ON public.remittance_orders FOR UPDATE
+  TO authenticated
+  USING (public.current_user_role() = 'admin')
+  WITH CHECK (public.current_user_role() = 'admin');
+
+-- DELETE bloqueado para todos los operadores; reservado exclusivamente a admin
+CREATE POLICY "remittance_orders_delete_admin"
+  ON public.remittance_orders FOR DELETE
+  TO authenticated
+  USING (public.current_user_role() = 'admin');
+
+-- ============================================================================
+-- 5. LIBRO DE CAJA ESTILO APPSHEET (public.cash_ledger)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.cash_ledger (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  operation_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  cutoff_period DATE NOT NULL DEFAULT DATE_TRUNC('month', CURRENT_DATE)::DATE,
+  account_code TEXT NOT NULL REFERENCES public.binance_accounts(code) ON UPDATE CASCADE,
+  entry_type TEXT NOT NULL CHECK (entry_type IN ('INGRESO', 'EGRESO')),
+  category TEXT NOT NULL CHECK (
+    category IN ('ORDEN_CLIENTE', 'PAGO_VES', 'PAGO_PAIS', 'P2P_USDT', 'GASTO_BANCARIO', 'AJUSTE')
+  ),
+  amount NUMERIC(14, 4) NOT NULL CHECK (amount > 0),
+  usdt_pair_amount NUMERIC(14, 4),
+  order_id UUID REFERENCES public.remittance_orders(id) ON DELETE RESTRICT,
+  notes TEXT,
+  created_by UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_cash_ledger_usdt_pair
+    CHECK (usdt_pair_amount IS NULL OR (category = 'P2P_USDT' AND usdt_pair_amount > 0)),
+  CONSTRAINT chk_cash_ledger_bank_fee_egreso
+    CHECK (category <> 'GASTO_BANCARIO' OR entry_type = 'EGRESO'),
+  CONSTRAINT chk_cash_ledger_payout_egreso
+    CHECK (category NOT IN ('PAGO_VES', 'PAGO_PAIS') OR (entry_type = 'EGRESO' AND order_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS idx_cash_ledger_date_cutoff
+  ON public.cash_ledger (operation_date, cutoff_period);
+
+CREATE INDEX IF NOT EXISTS idx_cash_ledger_p2p_lookup
+  ON public.cash_ledger (account_code, operation_date, category);
+
+CREATE INDEX IF NOT EXISTS idx_cash_ledger_order_id
+  ON public.cash_ledger (order_id);
+
+ALTER TABLE public.cash_ledger ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "cash_ledger_select_by_role" ON public.cash_ledger;
+DROP POLICY IF EXISTS "cash_ledger_insert_by_role" ON public.cash_ledger;
+DROP POLICY IF EXISTS "cash_ledger_update_admin" ON public.cash_ledger;
+DROP POLICY IF EXISTS "cash_ledger_delete_admin" ON public.cash_ledger;
+
+CREATE POLICY "cash_ledger_select_by_role"
+  ON public.cash_ledger FOR SELECT
+  TO authenticated
+  USING (
+    public.current_user_role() IN ('admin', 'operador_control')
+    OR (public.current_user_role() = 'operador_bs' AND account_code = 'VES')
+    OR (public.current_user_role() = 'atencion_cliente' AND category = 'ORDEN_CLIENTE')
+  );
+
+CREATE POLICY "cash_ledger_insert_by_role"
+  ON public.cash_ledger FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.current_user_role() = 'admin'
+    OR (public.current_user_role() = 'operador_control' AND created_by = auth.uid())
+    OR (
+      public.current_user_role() = 'operador_bs'
+      AND created_by = auth.uid()
+      AND account_code = 'VES'
+      AND entry_type = 'EGRESO'
+      AND category IN ('PAGO_VES', 'GASTO_BANCARIO')
     )
   );
 
--- 3. Tabla de auditoría
+CREATE POLICY "cash_ledger_update_admin"
+  ON public.cash_ledger FOR UPDATE
+  TO authenticated
+  USING (public.current_user_role() = 'admin')
+  WITH CHECK (public.current_user_role() = 'admin');
+
+-- DELETE bloqueado para todos los operadores; reservado exclusivamente a admin
+CREATE POLICY "cash_ledger_delete_admin"
+  ON public.cash_ledger FOR DELETE
+  TO authenticated
+  USING (public.current_user_role() = 'admin');
+
+-- ============================================================================
+-- 6. AUDITORÍA INMUTABLE (public.audit_logs)
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS public.audit_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES auth.users(id),
@@ -67,21 +352,188 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_audit_logs_tabla_created
+  ON public.audit_logs (tabla, created_at DESC);
+
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Solo admins pueden ver los logs de auditoría"
+DROP POLICY IF EXISTS "Solo admins pueden ver los logs de auditoría" ON public.audit_logs;
+DROP POLICY IF EXISTS "audit_logs_select_admin" ON public.audit_logs;
+
+CREATE POLICY "audit_logs_select_admin"
   ON public.audit_logs FOR SELECT
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.profiles p
-      WHERE p.id = auth.uid() AND p.role = 'admin'
-    )
+  USING (public.current_user_role() = 'admin');
+
+-- ============================================================================
+-- 7. TRIGGERS AUTOMÁTICOS (Orden <-> Caja + Auditoría Universal)
+-- ============================================================================
+
+-- 7.1 Al insertar una remittance_order -> inserta INGRESO (ORDEN_CLIENTE) en cash_ledger
+CREATE OR REPLACE FUNCTION public.fn_order_auto_cash_ingreso()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.cash_ledger (
+    operation_date,
+    cutoff_period,
+    account_code,
+    entry_type,
+    category,
+    amount,
+    order_id,
+    notes,
+    created_by
+  ) VALUES (
+    NEW.operation_date,
+    NEW.cutoff_period,
+    NEW.origin_account,
+    'INGRESO',
+    'ORDEN_CLIENTE',
+    NEW.amount_received_origin,
+    NEW.id,
+    COALESCE(NEW.notes, 'Ingreso automático por orden de cliente'),
+    NEW.created_by
   );
 
--- 4. Trigger de auditoría automática
-CREATE OR REPLACE FUNCTION public.log_exchange_rate_changes()
-RETURNS TRIGGER AS $$
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_order_auto_cash_ingreso ON public.remittance_orders;
+CREATE TRIGGER trg_order_auto_cash_ingreso
+  AFTER INSERT ON public.remittance_orders
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_order_auto_cash_ingreso();
+
+-- 7.2 Validar pagos vinculados a orden antes de insertar en cash_ledger
+CREATE OR REPLACE FUNCTION public.fn_cash_ledger_validate_payout()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order public.remittance_orders%ROWTYPE;
+BEGIN
+  IF NEW.category IN ('PAGO_VES', 'PAGO_PAIS') AND NEW.entry_type = 'EGRESO' THEN
+    SELECT *
+    INTO v_order
+    FROM public.remittance_orders
+    WHERE id = NEW.order_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'La orden especificada no existe (order_id=%).', NEW.order_id
+        USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    IF v_order.status = 'CANCELLED' THEN
+      RAISE EXCEPTION 'No se puede registrar un pago sobre una orden cancelada (order_id=%).', NEW.order_id
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NEW.account_code <> v_order.destination_account THEN
+      RAISE EXCEPTION 'La moneda del pago (%) debe coincidir con la moneda destino de la orden (%).',
+        NEW.account_code, v_order.destination_account
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NEW.category = 'PAGO_VES' AND NEW.account_code <> 'VES' THEN
+      RAISE EXCEPTION 'La categoría PAGO_VES solo admite movimientos en cuenta VES.'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NEW.category = 'PAGO_PAIS' AND NEW.account_code = 'VES' THEN
+      RAISE EXCEPTION 'La categoría PAGO_PAIS solo admite cuentas destino distintas de VES.'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_cash_ledger_validate_payout ON public.cash_ledger;
+CREATE TRIGGER trg_cash_ledger_validate_payout
+  BEFORE INSERT ON public.cash_ledger
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_cash_ledger_validate_payout();
+
+-- 7.3 Recalcular total pagado y actualizar remittance_orders.status (PENDING -> PARTIAL -> COMPLETED)
+CREATE OR REPLACE FUNCTION public.fn_cash_ledger_sync_order_status()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order_id UUID;
+  v_order public.remittance_orders%ROWTYPE;
+  v_total_paid NUMERIC(14, 4);
+  v_new_status TEXT;
+BEGIN
+  v_order_id := COALESCE(NEW.order_id, OLD.order_id);
+
+  IF v_order_id IS NULL THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+
+  IF COALESCE(NEW.category, OLD.category) NOT IN ('PAGO_VES', 'PAGO_PAIS') THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+
+  SELECT *
+  INTO v_order
+  FROM public.remittance_orders
+  WHERE id = v_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_order.status = 'CANCELLED' THEN
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+
+  SELECT COALESCE(SUM(cl.amount), 0)
+  INTO v_total_paid
+  FROM public.cash_ledger cl
+  WHERE cl.order_id = v_order_id
+    AND cl.entry_type = 'EGRESO'
+    AND cl.category IN ('PAGO_VES', 'PAGO_PAIS');
+
+  IF v_total_paid >= v_order.amount_to_deliver_dest THEN
+    v_new_status := 'COMPLETED';
+  ELSIF v_total_paid > 0 THEN
+    v_new_status := 'PARTIAL';
+  ELSE
+    v_new_status := 'PENDING';
+  END IF;
+
+  IF v_order.status IS DISTINCT FROM v_new_status THEN
+    UPDATE public.remittance_orders
+    SET status = v_new_status
+    WHERE id = v_order_id;
+  END IF;
+
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_cash_ledger_sync_order_status ON public.cash_ledger;
+CREATE TRIGGER trg_cash_ledger_sync_order_status
+  AFTER INSERT OR UPDATE OR DELETE ON public.cash_ledger
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_cash_ledger_sync_order_status();
+
+-- 7.4 Trigger Universal de Auditoría sobre daily_rates, remittance_orders y cash_ledger
+CREATE OR REPLACE FUNCTION public.fn_audit_log_changes()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
 BEGIN
   IF (TG_OP = 'INSERT') THEN
     INSERT INTO public.audit_logs (user_id, tabla, accion, datos_anteriores, datos_nuevos)
@@ -98,9 +550,494 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
 
-DROP TRIGGER IF EXISTS trg_audit_exchange_rates ON public.exchange_rates;
-CREATE TRIGGER trg_audit_exchange_rates
-  AFTER INSERT OR UPDATE OR DELETE ON public.exchange_rates
-  FOR EACH ROW EXECUTE FUNCTION public.log_exchange_rate_changes();
+DROP TRIGGER IF EXISTS trg_audit_daily_rates ON public.daily_rates;
+CREATE TRIGGER trg_audit_daily_rates
+  AFTER INSERT OR UPDATE OR DELETE ON public.daily_rates
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_audit_log_changes();
+
+DROP TRIGGER IF EXISTS trg_audit_remittance_orders ON public.remittance_orders;
+CREATE TRIGGER trg_audit_remittance_orders
+  AFTER INSERT OR UPDATE OR DELETE ON public.remittance_orders
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_audit_log_changes();
+
+DROP TRIGGER IF EXISTS trg_audit_cash_ledger ON public.cash_ledger;
+CREATE TRIGGER trg_audit_cash_ledger
+  AFTER INSERT OR UPDATE OR DELETE ON public.cash_ledger
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_audit_log_changes();
+
+-- ============================================================================
+-- 8. FUNCIONES CONTABLES Y RPCs TRANSACCIONALES (OPCIÓN A)
+-- ============================================================================
+
+-- 8.1 Costo Real en USDT del Día:
+--     Prioridad 1: Promedio ponderado P2P del día (P2P_USDT con usdt_pair_amount > 0)
+--     Prioridad 2: Última tasa manual en daily_rates con rate_date <= p_date
+--     Prioridad 3: binance_accounts.default_usdt_rate
+CREATE OR REPLACE FUNCTION public.get_effective_usdt_rate(
+  p_account_code TEXT,
+  p_date DATE DEFAULT CURRENT_DATE
+)
+RETURNS NUMERIC(14, 4)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_rate NUMERIC(14, 4);
+BEGIN
+  IF p_account_code = 'USDT' THEN
+    RETURN 1.0000;
+  END IF;
+
+  -- Prioridad 1: Promedio ponderado P2P del día
+  SELECT ROUND(SUM(cl.amount) / NULLIF(SUM(cl.usdt_pair_amount), 0), 4)
+  INTO v_rate
+  FROM public.cash_ledger cl
+  WHERE cl.account_code = p_account_code
+    AND cl.operation_date = p_date
+    AND cl.category = 'P2P_USDT'
+    AND cl.usdt_pair_amount IS NOT NULL
+    AND cl.usdt_pair_amount > 0;
+
+  IF v_rate IS NOT NULL AND v_rate > 0 THEN
+    RETURN v_rate;
+  END IF;
+
+  -- Prioridad 2: Última tasa manual registrada en daily_rates <= p_date
+  SELECT dr.manual_usdt_rate
+  INTO v_rate
+  FROM public.daily_rates dr
+  WHERE dr.account_code = p_account_code
+    AND dr.rate_date <= p_date
+  ORDER BY dr.rate_date DESC
+  LIMIT 1;
+
+  IF v_rate IS NOT NULL AND v_rate > 0 THEN
+    RETURN v_rate;
+  END IF;
+
+  -- Prioridad 3: Tasa base en binance_accounts
+  SELECT ba.default_usdt_rate
+  INTO v_rate
+  FROM public.binance_accounts ba
+  WHERE ba.code = p_account_code;
+
+  IF v_rate IS NULL THEN
+    RAISE EXCEPTION 'Cuenta Binance no encontrada: %', p_account_code
+      USING ERRCODE = 'no_data_found';
+  END IF;
+
+  RETURN v_rate;
+END;
+$$;
+
+-- 8.2 RPC Transaccional: Registro atómico de conversión P2P (Moneda <-> USDT)
+CREATE OR REPLACE FUNCTION public.register_p2p_conversion(
+  p_operation_date DATE,
+  p_cutoff_period DATE,
+  p_currency_account TEXT,
+  p_direction TEXT,
+  p_currency_amount NUMERIC(14, 4),
+  p_usdt_amount NUMERIC(14, 4),
+  p_notes TEXT DEFAULT NULL
+)
+RETURNS TABLE (
+  currency_entry_id UUID,
+  usdt_entry_id UUID,
+  implied_usdt_rate NUMERIC(14, 4)
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_role TEXT;
+  v_currency_entry_type TEXT;
+  v_usdt_entry_type TEXT;
+  v_currency_id UUID;
+  v_usdt_id UUID;
+BEGIN
+  v_role := public.current_user_role();
+  IF v_role NOT IN ('admin', 'operador_control') THEN
+    RAISE EXCEPTION 'Permiso denegado: solo admin u operador_control pueden registrar conversiones P2P.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF p_currency_account IS NULL OR p_currency_account = 'USDT' THEN
+    RAISE EXCEPTION 'p_currency_account debe ser una moneda operativa distinta de USDT.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_direction NOT IN ('TO_USDT', 'FROM_USDT') THEN
+    RAISE EXCEPTION 'p_direction inválida (%): use TO_USDT o FROM_USDT.', p_direction
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_currency_amount IS NULL OR p_currency_amount <= 0 OR p_usdt_amount IS NULL OR p_usdt_amount <= 0 THEN
+    RAISE EXCEPTION 'Los montos de conversión P2P deben ser estrictamente mayores que cero.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_direction = 'TO_USDT' THEN
+    v_currency_entry_type := 'EGRESO';
+    v_usdt_entry_type := 'INGRESO';
+  ELSE
+    v_currency_entry_type := 'INGRESO';
+    v_usdt_entry_type := 'EGRESO';
+  END IF;
+
+  INSERT INTO public.cash_ledger (
+    operation_date,
+    cutoff_period,
+    account_code,
+    entry_type,
+    category,
+    amount,
+    usdt_pair_amount,
+    notes,
+    created_by
+  ) VALUES (
+    p_operation_date,
+    p_cutoff_period,
+    p_currency_account,
+    v_currency_entry_type,
+    'P2P_USDT',
+    p_currency_amount,
+    p_usdt_amount,
+    COALESCE(p_notes, format('Conversión P2P %s (%s)', p_currency_account, p_direction)),
+    auth.uid()
+  )
+  RETURNING id INTO v_currency_id;
+
+  INSERT INTO public.cash_ledger (
+    operation_date,
+    cutoff_period,
+    account_code,
+    entry_type,
+    category,
+    amount,
+    usdt_pair_amount,
+    notes,
+    created_by
+  ) VALUES (
+    p_operation_date,
+    p_cutoff_period,
+    'USDT',
+    v_usdt_entry_type,
+    'P2P_USDT',
+    p_usdt_amount,
+    NULL,
+    COALESCE(p_notes, format('Contrapartida USDT P2P %s (%s)', p_currency_account, p_direction)),
+    auth.uid()
+  )
+  RETURNING id INTO v_usdt_id;
+
+  RETURN QUERY
+  SELECT
+    v_currency_id,
+    v_usdt_id,
+    ROUND(p_currency_amount / p_usdt_amount, 4);
+END;
+$$;
+
+-- 8.3 RPC Transaccional: Pago de orden + gasto bancario explícito opcional (sin autocalcular)
+CREATE OR REPLACE FUNCTION public.register_order_payout(
+  p_order_id UUID,
+  p_payout_amount NUMERIC(14, 4),
+  p_operation_date DATE DEFAULT CURRENT_DATE,
+  p_cutoff_period DATE DEFAULT NULL,
+  p_bank_fee_amount NUMERIC(14, 4) DEFAULT 0,
+  p_bank_fee_account TEXT DEFAULT NULL,
+  p_notes TEXT DEFAULT NULL,
+  p_bank_fee_notes TEXT DEFAULT NULL
+)
+RETURNS TABLE (
+  payout_entry_id UUID,
+  bank_fee_entry_id UUID,
+  new_order_status TEXT,
+  total_paid_dest NUMERIC(14, 4)
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_role TEXT;
+  v_order public.remittance_orders%ROWTYPE;
+  v_category TEXT;
+  v_cutoff DATE;
+  v_fee_account TEXT;
+  v_payout_id UUID;
+  v_fee_id UUID;
+  v_status TEXT;
+  v_total_paid NUMERIC(14, 4);
+BEGIN
+  v_role := public.current_user_role();
+
+  IF v_role NOT IN ('admin', 'operador_bs', 'operador_control') THEN
+    RAISE EXCEPTION 'Permiso denegado: rol % no autorizado para registrar pagos de órdenes.', COALESCE(v_role, 'anon')
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF p_payout_amount IS NULL OR p_payout_amount <= 0 THEN
+    RAISE EXCEPTION 'p_payout_amount debe ser mayor que cero.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF COALESCE(p_bank_fee_amount, 0) < 0 THEN
+    RAISE EXCEPTION 'p_bank_fee_amount no puede ser negativo.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT *
+  INTO v_order
+  FROM public.remittance_orders
+  WHERE id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Orden no encontrada (order_id=%).', p_order_id
+      USING ERRCODE = 'no_data_found';
+  END IF;
+
+  IF v_order.status = 'CANCELLED' THEN
+    RAISE EXCEPTION 'No se puede registrar un pago sobre una orden cancelada (order_id=%).', p_order_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- Segregación estricta por destino: operador_bs solo VES; operador_control solo != VES; admin todos
+  IF v_role = 'operador_bs' AND v_order.destination_account <> 'VES' THEN
+    RAISE EXCEPTION 'Permiso denegado: operador_bs solo puede pagar órdenes con destino VES.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF v_role = 'operador_control' AND v_order.destination_account = 'VES' THEN
+    RAISE EXCEPTION 'Permiso denegado: operador_control solo puede pagar órdenes con destino distinto de VES.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  v_category := CASE WHEN v_order.destination_account = 'VES' THEN 'PAGO_VES' ELSE 'PAGO_PAIS' END;
+  v_cutoff := COALESCE(p_cutoff_period, v_order.cutoff_period);
+  v_fee_account := COALESCE(p_bank_fee_account, v_order.destination_account);
+
+  INSERT INTO public.cash_ledger (
+    operation_date,
+    cutoff_period,
+    account_code,
+    entry_type,
+    category,
+    amount,
+    order_id,
+    notes,
+    created_by
+  ) VALUES (
+    p_operation_date,
+    v_cutoff,
+    v_order.destination_account,
+    'EGRESO',
+    v_category,
+    p_payout_amount,
+    p_order_id,
+    COALESCE(p_notes, format('Pago %s de orden', v_order.destination_account)),
+    auth.uid()
+  )
+  RETURNING id INTO v_payout_id;
+
+  IF COALESCE(p_bank_fee_amount, 0) > 0 THEN
+    INSERT INTO public.cash_ledger (
+      operation_date,
+      cutoff_period,
+      account_code,
+      entry_type,
+      category,
+      amount,
+      order_id,
+      notes,
+      created_by
+    ) VALUES (
+      p_operation_date,
+      v_cutoff,
+      v_fee_account,
+      'EGRESO',
+      'GASTO_BANCARIO',
+      p_bank_fee_amount,
+      p_order_id,
+      COALESCE(p_bank_fee_notes, 'Gasto bancario explícito asociado al pago'),
+      auth.uid()
+    )
+    RETURNING id INTO v_fee_id;
+  END IF;
+
+  SELECT o.status
+  INTO v_status
+  FROM public.remittance_orders o
+  WHERE o.id = p_order_id;
+
+  SELECT COALESCE(SUM(cl.amount), 0)
+  INTO v_total_paid
+  FROM public.cash_ledger cl
+  WHERE cl.order_id = p_order_id
+    AND cl.entry_type = 'EGRESO'
+    AND cl.category IN ('PAGO_VES', 'PAGO_PAIS');
+
+  RETURN QUERY
+  SELECT v_payout_id, v_fee_id, v_status, v_total_paid;
+END;
+$$;
+
+-- Permisos de ejecución explícitos
+REVOKE ALL ON FUNCTION public.current_user_role() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated;
+
+REVOKE ALL ON FUNCTION public.get_effective_usdt_rate(TEXT, DATE) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_effective_usdt_rate(TEXT, DATE) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT) TO authenticated;
+
+-- ============================================================================
+-- 9. VISTAS DE INGENIERÍA INVERSA Y UTILIDAD NETA (EXCLUSIVAS PARA ADMIN)
+-- ============================================================================
+
+-- 9.1 Rentabilidad por orden (Ingeniería Inversa en USDT)
+CREATE OR REPLACE VIEW public.v_order_profitability
+WITH (security_invoker = true)
+AS
+WITH order_calc AS (
+  SELECT
+    o.id AS order_id,
+    o.operation_date,
+    o.cutoff_period,
+    o.origin_account,
+    o.destination_account,
+    o.bot_quote_mode,
+    o.bot_quote_value,
+    o.amount_received_origin,
+    o.amount_to_deliver_dest,
+    o.status,
+    public.get_effective_usdt_rate(o.origin_account, o.operation_date) AS origin_usdt_rate,
+    public.get_effective_usdt_rate(o.destination_account, o.operation_date) AS dest_usdt_rate,
+    ROUND(
+      o.amount_received_origin / public.get_effective_usdt_rate(o.origin_account, o.operation_date),
+      4
+    ) AS usdt_in,
+    ROUND(
+      o.amount_to_deliver_dest / public.get_effective_usdt_rate(o.destination_account, o.operation_date),
+      4
+    ) AS usdt_out,
+    COALESCE((
+      SELECT ROUND(
+        SUM(cl.amount / public.get_effective_usdt_rate(cl.account_code, cl.operation_date)),
+        4
+      )
+      FROM public.cash_ledger cl
+      WHERE cl.order_id = o.id
+        AND cl.entry_type = 'EGRESO'
+        AND cl.category = 'GASTO_BANCARIO'
+    ), 0.0000) AS direct_bank_fee_usdt,
+    o.created_by,
+    o.created_at
+  FROM public.remittance_orders o
+  WHERE public.current_user_role() = 'admin'
+)
+SELECT
+  oc.order_id,
+  oc.operation_date,
+  oc.cutoff_period,
+  oc.origin_account,
+  oc.destination_account,
+  oc.bot_quote_mode,
+  oc.bot_quote_value,
+  oc.amount_received_origin,
+  oc.amount_to_deliver_dest,
+  oc.status,
+  oc.origin_usdt_rate,
+  oc.dest_usdt_rate,
+  oc.usdt_in,
+  oc.usdt_out,
+  ROUND(oc.usdt_in - oc.usdt_out, 4) AS gross_profit_usdt,
+  CASE
+    WHEN oc.usdt_in > 0 THEN ROUND(((oc.usdt_in - oc.usdt_out) / oc.usdt_in) * 100, 2)
+    ELSE 0.00
+  END AS gross_margin_pct,
+  oc.direct_bank_fee_usdt,
+  ROUND((oc.usdt_in - oc.usdt_out) - oc.direct_bank_fee_usdt, 4) AS net_order_profit_usdt,
+  CASE
+    WHEN oc.usdt_in > 0 THEN ROUND((((oc.usdt_in - oc.usdt_out) - oc.direct_bank_fee_usdt) / oc.usdt_in) * 100, 2)
+    ELSE 0.00
+  END AS net_order_margin_pct,
+  oc.created_by,
+  oc.created_at
+FROM order_calc oc;
+
+-- 9.2 Utilidad Neta Diaria Consolidada (agrupada por operation_date y cutoff_period)
+CREATE OR REPLACE VIEW public.v_daily_net_profit
+WITH (security_invoker = true)
+AS
+WITH daily_orders AS (
+  SELECT
+    v.operation_date,
+    v.cutoff_period,
+    COUNT(*)::INTEGER AS orders_count,
+    ROUND(COALESCE(SUM(v.usdt_in), 0), 4) AS volume_usdt,
+    ROUND(COALESCE(SUM(v.gross_profit_usdt), 0), 4) AS gross_profit_usdt
+  FROM public.v_order_profitability v
+  WHERE v.status <> 'CANCELLED'
+  GROUP BY v.operation_date, v.cutoff_period
+),
+daily_fees AS (
+  SELECT
+    cl.operation_date,
+    cl.cutoff_period,
+    ROUND(
+      COALESCE(SUM(cl.amount / public.get_effective_usdt_rate(cl.account_code, cl.operation_date)), 0),
+      4
+    ) AS total_bank_fees_usdt
+  FROM public.cash_ledger cl
+  WHERE public.current_user_role() = 'admin'
+    AND cl.entry_type = 'EGRESO'
+    AND cl.category = 'GASTO_BANCARIO'
+  GROUP BY cl.operation_date, cl.cutoff_period
+),
+combined AS (
+  SELECT
+    COALESCE(o.operation_date, f.operation_date) AS operation_date,
+    COALESCE(o.cutoff_period, f.cutoff_period) AS cutoff_period,
+    COALESCE(o.orders_count, 0) AS orders_count,
+    COALESCE(o.volume_usdt, 0.0000) AS volume_usdt,
+    COALESCE(o.gross_profit_usdt, 0.0000) AS gross_profit_usdt,
+    COALESCE(f.total_bank_fees_usdt, 0.0000) AS total_bank_fees_usdt
+  FROM daily_orders o
+  FULL OUTER JOIN daily_fees f
+    ON o.operation_date = f.operation_date
+   AND o.cutoff_period = f.cutoff_period
+)
+SELECT
+  c.operation_date,
+  c.cutoff_period,
+  c.orders_count,
+  c.volume_usdt,
+  c.gross_profit_usdt,
+  c.total_bank_fees_usdt,
+  ROUND(c.gross_profit_usdt - c.total_bank_fees_usdt, 4) AS net_profit_usdt,
+  CASE
+    WHEN c.volume_usdt > 0 THEN ROUND(((c.gross_profit_usdt - c.total_bank_fees_usdt) / c.volume_usdt) * 100, 2)
+    ELSE 0.00
+  END AS net_margin_pct
+FROM combined c
+WHERE public.current_user_role() = 'admin';
+
+REVOKE ALL ON public.v_order_profitability FROM PUBLIC;
+GRANT SELECT ON public.v_order_profitability TO authenticated;
+
+REVOKE ALL ON public.v_daily_net_profit FROM PUBLIC;
+GRANT SELECT ON public.v_daily_net_profit TO authenticated;

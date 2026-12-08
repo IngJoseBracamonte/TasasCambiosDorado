@@ -1,0 +1,258 @@
+export type UserRole = 'admin' | 'atencion_cliente' | 'operador_bs' | 'operador_control';
+
+export type VesOperation = 'MULTIPLY' | 'DIVIDE';
+
+export type BotQuoteMode = 'RATE' | 'FIXED_FEE' | 'PERCENTAGE';
+
+export type OrderStatus = 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+
+export type CashEntryType = 'INGRESO' | 'EGRESO';
+
+export type CashCategory =
+  | 'ORDEN_CLIENTE'
+  | 'PAGO_VES'
+  | 'PAGO_PAIS'
+  | 'P2P_USDT'
+  | 'GASTO_BANCARIO'
+  | 'AJUSTE';
+
+export type P2pDirection = 'TO_USDT' | 'FROM_USDT';
+
+export interface Profile {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: UserRole;
+  created_at?: string;
+}
+
+export interface BinanceAccount {
+  code: string;
+  name: string;
+  ves_operation: VesOperation;
+  default_usdt_rate: number;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface DailyRate {
+  id: string;
+  rate_date: string;
+  account_code: string;
+  manual_usdt_rate: number;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface RemittanceOrder {
+  id: string;
+  operation_date: string;
+  cutoff_period: string;
+  origin_account: string;
+  destination_account: string;
+  bot_quote_mode: BotQuoteMode;
+  bot_quote_value: number;
+  amount_received_origin: number;
+  amount_to_deliver_dest: number;
+  status: OrderStatus;
+  notes: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreateRemittanceOrderDto {
+  operation_date: string;
+  cutoff_period: string;
+  origin_account: string;
+  destination_account: string;
+  bot_quote_mode: BotQuoteMode;
+  bot_quote_value: number;
+  amount_received_origin: number;
+  amount_to_deliver_dest: number;
+  notes?: string | null;
+}
+
+export interface CashLedgerEntry {
+  id: string;
+  operation_date: string;
+  cutoff_period: string;
+  account_code: string;
+  entry_type: CashEntryType;
+  category: CashCategory;
+  amount: number;
+  usdt_pair_amount: number | null;
+  order_id: string | null;
+  notes: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreateCashEntryDto {
+  operation_date: string;
+  cutoff_period: string;
+  account_code: string;
+  entry_type: CashEntryType;
+  category: CashCategory;
+  amount: number;
+  usdt_pair_amount?: number | null;
+  order_id?: string | null;
+  notes?: string | null;
+}
+
+export interface RegisterP2pConversionDto {
+  p_operation_date: string;
+  p_cutoff_period: string;
+  p_currency_account: string;
+  p_direction: P2pDirection;
+  p_currency_amount: number;
+  p_usdt_amount: number;
+  p_notes?: string | null;
+}
+
+export interface RegisterP2pConversionResult {
+  currency_entry_id: string;
+  usdt_entry_id: string;
+  implied_usdt_rate: number;
+}
+
+export interface RegisterOrderPayoutDto {
+  p_order_id: string;
+  p_payout_amount: number;
+  p_operation_date?: string;
+  p_cutoff_period?: string | null;
+  p_bank_fee_amount?: number;
+  p_bank_fee_account?: string | null;
+  p_notes?: string | null;
+  p_bank_fee_notes?: string | null;
+}
+
+export interface RegisterOrderPayoutResult {
+  payout_entry_id: string;
+  bank_fee_entry_id: string | null;
+  new_order_status: OrderStatus;
+  total_paid_dest: number;
+}
+
+export interface OrderProfitability {
+  order_id: string;
+  operation_date: string;
+  cutoff_period: string;
+  origin_account: string;
+  destination_account: string;
+  bot_quote_mode: BotQuoteMode;
+  bot_quote_value: number;
+  amount_received_origin: number;
+  amount_to_deliver_dest: number;
+  status: OrderStatus;
+  origin_usdt_rate: number;
+  dest_usdt_rate: number;
+  usdt_in: number;
+  usdt_out: number;
+  gross_profit_usdt: number;
+  gross_margin_pct: number;
+  direct_bank_fee_usdt: number;
+  net_order_profit_usdt: number;
+  net_order_margin_pct: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface DailyNetProfit {
+  operation_date: string;
+  cutoff_period: string;
+  orders_count: number;
+  volume_usdt: number;
+  gross_profit_usdt: number;
+  total_bank_fees_usdt: number;
+  net_profit_usdt: number;
+  net_margin_pct: number;
+}
+
+export interface AuditLog {
+  id: string;
+  user_id: string | null;
+  tabla: string;
+  accion: string;
+  datos_anteriores: Record<string, unknown> | null;
+  datos_nuevos: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export function getDefaultRouteForRole(role: UserRole): string {
+  switch (role) {
+    case 'admin':
+      return '/rentabilidad';
+    case 'atencion_cliente':
+      return '/atencion';
+    case 'operador_bs':
+      return '/operador-bs';
+    case 'operador_control':
+      return '/caja';
+  }
+}
+
+export function getRoleLabel(role: UserRole): string {
+  switch (role) {
+    case 'admin':
+      return 'Administrador';
+    case 'atencion_cliente':
+      return 'Atención al Cliente';
+    case 'operador_bs':
+      return 'Operador Bs';
+    case 'operador_control':
+      return 'Operador Control';
+  }
+}
+
+export function roundToDecimals(value: number, decimals = 4): number {
+  const factor = Math.pow(10, decimals);
+  return Math.round((value + Number.EPSILON) * factor) / factor;
+}
+
+/**
+ * Helper puro de vista previa en UI.
+ * Respeta ves_operation ('DIVIDE' para COP -> VES; 'MULTIPLY' resto) cuando bot_quote_mode === 'RATE'.
+ * El cálculo oficial de rentabilidad y costo real en USDT siempre lo ejecuta PostgreSQL.
+ */
+export function calculatePreviewDeliveryAmount(
+  amountReceivedOrigin: number,
+  botQuoteMode: BotQuoteMode,
+  botQuoteValue: number,
+  originVesOperation: VesOperation,
+  destinationAccount: string
+): number | null {
+  if (botQuoteMode !== 'RATE') {
+    return null;
+  }
+
+  if (
+    !Number.isFinite(amountReceivedOrigin) ||
+    !Number.isFinite(botQuoteValue) ||
+    amountReceivedOrigin <= 0 ||
+    botQuoteValue <= 0
+  ) {
+    return null;
+  }
+
+  if (destinationAccount === 'VES' && originVesOperation === 'DIVIDE') {
+    return roundToDecimals(amountReceivedOrigin / botQuoteValue, 4);
+  }
+
+  return roundToDecimals(amountReceivedOrigin * botQuoteValue, 4);
+}
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getCurrentCutoffPeriod(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}-01`;
+}

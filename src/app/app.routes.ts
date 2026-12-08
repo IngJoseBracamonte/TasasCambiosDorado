@@ -1,21 +1,44 @@
 import { Routes } from '@angular/router';
-import { LoginComponent } from './pages/login/login.component';
-import { DashboardComponent } from './pages/dashboard/dashboard.component';
+import { homeRedirectGuard, roleGuard } from './guards/role.guard';
+import { AtencionComponent } from './pages/atencion/atencion.component';
 import { AuditComponent } from './pages/audit/audit.component';
-import { roleGuard } from './guards/role.guard';
+import { CajaComponent } from './pages/caja/caja.component';
+import { LoginComponent } from './pages/login/login.component';
+import { OperadorBsComponent } from './pages/operador-bs/operador-bs.component';
+import { RentabilidadComponent } from './pages/rentabilidad/rentabilidad.component';
 
 export const routes: Routes = [
   { path: 'login', component: LoginComponent },
   {
-    path: 'dashboard',
-    component: DashboardComponent,
-    canActivate: [roleGuard(['admin', 'operador'])],
+    path: 'atencion',
+    component: AtencionComponent,
+    canActivate: [roleGuard(['admin', 'atencion_cliente'])],
+  },
+  {
+    path: 'operador-bs',
+    component: OperadorBsComponent,
+    canActivate: [roleGuard(['admin', 'operador_bs'])],
+  },
+  {
+    path: 'caja',
+    component: CajaComponent,
+    canActivate: [roleGuard(['admin', 'operador_control'])],
+  },
+  {
+    path: 'rentabilidad',
+    component: RentabilidadComponent,
+    canActivate: [roleGuard(['admin'])],
   },
   {
     path: 'audit',
     component: AuditComponent,
     canActivate: [roleGuard(['admin'])],
   },
-  { path: '', redirectTo: 'dashboard', pathMatch: 'full' },
-  { path: '**', redirectTo: 'dashboard' },
+  {
+    path: '',
+    pathMatch: 'full',
+    canActivate: [homeRedirectGuard],
+    component: LoginComponent,
+  },
+  { path: '**', redirectTo: '' },
 ];
