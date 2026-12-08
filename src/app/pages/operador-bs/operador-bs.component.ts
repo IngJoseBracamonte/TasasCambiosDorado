@@ -28,7 +28,7 @@ interface VesOrderQueueItem {
         <div>
           <h1 class="text-2xl font-bold text-slate-800">Bandeja Operador Bs (VES)</h1>
           <p class="text-sm text-slate-500">
-            Cola de órdenes destino VES con pagos 1:N. Cada abono actualiza automáticamente el estado (Pendiente → Parcial → Completada) en PostgreSQL.
+            Cola de órdenes destino VES con pagos parciales o totales. Cada abono actualiza automáticamente el estado (Pendiente → Parcial → Completada).
           </p>
         </div>
 

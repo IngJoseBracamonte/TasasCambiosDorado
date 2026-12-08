@@ -42,7 +42,7 @@ interface NonVesOrderQueueItem {
         <div>
           <h1 class="text-2xl font-bold text-slate-800">💸 Caja & Operador Control</h1>
           <p class="text-sm text-slate-500">
-            Libro de Caja estilo AppSheet agrupado por fecha, conversiones P2P (Moneda ↔ USDT), pagos internacionales (≠ VES) y tasas base del día.
+            Libro de Caja agrupado por fecha, conversiones P2P (Moneda ↔ USDT), pagos internacionales (≠ VES) y tasas base del día.
           </p>
         </div>
 
@@ -384,7 +384,7 @@ interface NonVesOrderQueueItem {
                     {{ impliedP2pRate() !== null ? (impliedP2pRate() | number: '1.2-4') : '—' }}
                     {{ p2pCurrencyAccount() }} / USDT
                   </strong>
-                  (Esta operación fija el promedio ponderado P2P real del día en PostgreSQL).
+                  (Esta operación actualiza el promedio ponderado P2P real del día).
                 </div>
 
                 <button
@@ -644,7 +644,7 @@ interface NonVesOrderQueueItem {
                     @if (dailyRates().length === 0) {
                       <tr>
                         <td colspan="4" class="px-4 py-6 text-center text-slate-500 text-sm">
-                          No hay tasas manuales cargadas aún. PostgreSQL usará el promedio P2P del día o la tasa base configurada.
+                          No hay tasas manuales cargadas aún. El sistema usará el promedio P2P del día o la tasa base configurada.
                         </td>
                       </tr>
                     } @else {
@@ -1034,7 +1034,7 @@ export class CajaComponent implements OnInit {
     }
 
     this.successMessage.set(
-      `Conversión P2P registrada. Tasa implícita oficial en PostgreSQL: ${data.implied_usdt_rate} ${this.p2pCurrencyAccount()} / USDT.`
+      `Conversión P2P registrada. Tasa implícita: ${data.implied_usdt_rate} ${this.p2pCurrencyAccount()} / USDT.`
     );
     this.p2pCurrencyAmount.set(0);
     this.p2pUsdtAmount.set(0);

@@ -18,7 +18,7 @@ import { SupabaseService } from '../../services/supabase.service';
         <div>
           <h1 class="text-2xl font-bold text-slate-800">Panel Contable de Rentabilidad (Admin)</h1>
           <p class="text-sm text-slate-500">
-            Ingeniería inversa oficial calculada en PostgreSQL (USDT_entrada − USDT_salida − Egresos Bancarios en USDT).
+            Ingeniería inversa de rentabilidad (USDT entrada − USDT salida − Egresos Bancarios en USDT).
           </p>
         </div>
 

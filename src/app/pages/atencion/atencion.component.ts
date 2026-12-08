@@ -23,7 +23,7 @@ import { SupabaseService } from '../../services/supabase.service';
         <div>
           <h1 class="text-2xl font-bold text-slate-800">Bandeja Atención al Cliente</h1>
           <p class="text-sm text-slate-500">
-            Registra la orden cotizada por el bot de Telegram. Al guardar, PostgreSQL genera automáticamente el INGRESO en Caja.
+            Registra la orden cotizada por el bot de Telegram. Al guardar, se genera automáticamente el INGRESO en Caja.
           </p>
         </div>
 
@@ -214,23 +214,15 @@ import { SupabaseService } from '../../services/supabase.service';
             />
           </div>
 
-          <div class="md:col-span-3 flex flex-wrap items-center justify-between gap-4 pt-2">
-            <div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex-1">
-              @if (previewDeliveryAmount(); as preview) {
+          <div class="md:col-span-3 flex flex-wrap items-center justify-end gap-4 pt-2">
+            @if (previewDeliveryAmount(); as preview) {
+              <div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex-1">
                 <span class="font-semibold">
                   Vista previa referencial ({{ operationRuleLabel() }}):
                   {{ preview | number: '1.2-4' }} {{ destinationAccount() }}
                 </span>
-                <span class="block text-xs text-amber-800 mt-0.5">
-                  El cálculo oficial de rentabilidad e ingeniería inversa en USDT lo ejecuta PostgreSQL.
-                </span>
-              } @else {
-                <span>
-                  En modo <strong>{{ getBotQuoteModeLabel(botQuoteMode()) }}</strong> ingresa el monto exacto a entregar arrojado por el bot.
-                  El cálculo oficial de rentabilidad lo ejecuta PostgreSQL.
-                </span>
-              }
-            </div>
+              </div>
+            }
 
             <button
               type="submit"
