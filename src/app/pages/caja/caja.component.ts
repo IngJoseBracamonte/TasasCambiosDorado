@@ -41,9 +41,6 @@ interface NonVesOrderQueueItem {
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 class="text-2xl font-bold text-slate-800">💸 Caja & Operador Control</h1>
-          <p class="text-sm text-slate-500">
-            Libro de Caja agrupado por fecha, conversiones P2P (Moneda ↔ USDT), pagos internacionales (≠ VES) y tasas base del día.
-          </p>
         </div>
 
         <button
