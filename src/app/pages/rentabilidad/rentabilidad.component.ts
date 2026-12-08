@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import {
   DailyNetProfit,
+  getOrderStatusLabel,
   OrderProfitability,
   roundToDecimals,
 } from '../../models/accounting.models';
@@ -15,7 +16,7 @@ import { SupabaseService } from '../../services/supabase.service';
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 class="text-2xl font-bold text-slate-800">Dashboard Contable de Rentabilidad (Admin)</h1>
+          <h1 class="text-2xl font-bold text-slate-800">Panel Contable de Rentabilidad (Admin)</h1>
           <p class="text-sm text-slate-500">
             Ingeniería inversa oficial calculada en PostgreSQL (USDT_entrada − USDT_salida − Egresos Bancarios en USDT).
           </p>
@@ -78,7 +79,7 @@ import { SupabaseService } from '../../services/supabase.service';
       <!-- Tabla Diaria Consolidada (v_daily_net_profit) -->
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="px-6 py-4 border-b border-slate-200">
-          <h2 class="font-semibold text-slate-800">Utilidad Neta Diaria / por Corte (v_daily_net_profit)</h2>
+          <h2 class="font-semibold text-slate-800">Utilidad Neta Diaria / por Corte</h2>
         </div>
 
         @if (loading()) {
@@ -132,7 +133,7 @@ import { SupabaseService } from '../../services/supabase.service';
       <!-- Tabla Detallada de Ingeniería Inversa por Orden (v_order_profitability) -->
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         <div class="px-6 py-4 border-b border-slate-200">
-          <h2 class="font-semibold text-slate-800">Ingeniería Inversa por Orden (v_order_profitability)</h2>
+          <h2 class="font-semibold text-slate-800">Ingeniería Inversa por Orden</h2>
         </div>
 
         @if (loading()) {
@@ -188,7 +189,7 @@ import { SupabaseService } from '../../services/supabase.service';
                     </td>
                     <td class="px-3 py-2.5">
                       <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
-                        {{ row.status }}
+                        {{ getOrderStatusLabel(row.status) }}
                       </span>
                     </td>
                   </tr>
@@ -203,6 +204,8 @@ import { SupabaseService } from '../../services/supabase.service';
 })
 export class RentabilidadComponent implements OnInit {
   private supabase = inject(SupabaseService);
+
+  readonly getOrderStatusLabel = getOrderStatusLabel;
 
   readonly dailyProfit = signal<DailyNetProfit[]>([]);
   readonly orderProfit = signal<OrderProfitability[]>([]);

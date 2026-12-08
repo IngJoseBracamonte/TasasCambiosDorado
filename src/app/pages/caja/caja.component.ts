@@ -7,7 +7,9 @@ import {
   CashEntryType,
   CashLedgerEntry,
   DailyRate,
+  getCashCategoryLabel,
   getCurrentCutoffPeriod,
+  getOrderStatusLabel,
   getTodayIsoDate,
   P2pDirection,
   RemittanceOrder,
@@ -171,8 +173,8 @@ interface NonVesOrderQueueItem {
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="GASTO_BANCARIO">GASTO_BANCARIO (ej. 4x1000, 300 CLP)</option>
-                  <option value="AJUSTE">AJUSTE</option>
+                  <option value="GASTO_BANCARIO">Gasto bancario (ej. 4x1000, 300 CLP)</option>
+                  <option value="AJUSTE">Ajuste</option>
                 </select>
               </div>
 
@@ -420,7 +422,7 @@ interface NonVesOrderQueueItem {
                         <div>
                           <div class="text-sm font-semibold text-slate-800">
                             {{ item.order.origin_account }} → {{ item.order.destination_account }}
-                            <span class="text-xs font-normal text-slate-500">({{ item.order.status }})</span>
+                            <span class="text-xs font-normal text-slate-500">({{ getOrderStatusLabel(item.order.status) }})</span>
                           </div>
                           <div class="text-xs text-slate-500">
                             {{ item.order.operation_date }} · #{{ item.order.id.slice(0, 8) }}
@@ -596,7 +598,7 @@ interface NonVesOrderQueueItem {
                   >
                     @for (acc of nonUsdtAccounts(); track acc.code) {
                       <option [value]="acc.code">
-                        {{ acc.code }} (default: {{ acc.default_usdt_rate | number: '1.2-4' }})
+                        {{ acc.code }} (base: {{ acc.default_usdt_rate | number: '1.2-4' }})
                       </option>
                     }
                   </select>
@@ -642,7 +644,7 @@ interface NonVesOrderQueueItem {
                     @if (dailyRates().length === 0) {
                       <tr>
                         <td colspan="4" class="px-4 py-6 text-center text-slate-500 text-sm">
-                          No hay tasas manuales cargadas aún. PostgreSQL usará el promedio P2P del día o la tasa por defecto de binance_accounts.
+                          No hay tasas manuales cargadas aún. PostgreSQL usará el promedio P2P del día o la tasa base configurada.
                         </td>
                       </tr>
                     } @else {
@@ -761,7 +763,7 @@ interface NonVesOrderQueueItem {
                           <td class="px-4 py-2.5 font-semibold text-slate-800">{{ row.account_code }}</td>
                           <td class="px-4 py-2.5">
                             <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-mono">
-                              {{ row.category }}
+                              {{ getCashCategoryLabel(row.category) }}
                             </span>
                           </td>
                           <td class="px-4 py-2.5 text-xs text-slate-600 max-w-xs truncate">
@@ -785,6 +787,9 @@ interface NonVesOrderQueueItem {
 })
 export class CajaComponent implements OnInit {
   private supabase = inject(SupabaseService);
+
+  readonly getOrderStatusLabel = getOrderStatusLabel;
+  readonly getCashCategoryLabel = getCashCategoryLabel;
 
   readonly activeTab = signal<ControlTab>('entry');
   readonly accounts = signal<BinanceAccount[]>([]);

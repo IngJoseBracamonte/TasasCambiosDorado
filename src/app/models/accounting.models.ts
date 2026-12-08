@@ -205,6 +205,47 @@ export function getRoleLabel(role: UserRole): string {
   }
 }
 
+export function getBotQuoteModeLabel(mode: BotQuoteMode): string {
+  switch (mode) {
+    case 'RATE':
+      return 'Tasa directa del bot';
+    case 'FIXED_FEE':
+      return 'Comisión fija';
+    case 'PERCENTAGE':
+      return 'Porcentaje';
+  }
+}
+
+export function getOrderStatusLabel(status: OrderStatus): string {
+  switch (status) {
+    case 'PENDING':
+      return 'Pendiente';
+    case 'PARTIAL':
+      return 'Parcial';
+    case 'COMPLETED':
+      return 'Completada';
+    case 'CANCELLED':
+      return 'Cancelada';
+  }
+}
+
+export function getCashCategoryLabel(category: CashCategory): string {
+  switch (category) {
+    case 'ORDEN_CLIENTE':
+      return 'Orden de cliente';
+    case 'PAGO_VES':
+      return 'Pago VES';
+    case 'PAGO_PAIS':
+      return 'Pago internacional';
+    case 'P2P_USDT':
+      return 'Conversión P2P USDT';
+    case 'GASTO_BANCARIO':
+      return 'Gasto bancario';
+    case 'AJUSTE':
+      return 'Ajuste';
+  }
+}
+
 export function roundToDecimals(value: number, decimals = 4): number {
   const factor = Math.pow(10, decimals);
   return Math.round((value + Number.EPSILON) * factor) / factor;

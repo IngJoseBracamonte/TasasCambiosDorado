@@ -5,7 +5,9 @@ import {
   BinanceAccount,
   BotQuoteMode,
   calculatePreviewDeliveryAmount,
+  getBotQuoteModeLabel,
   getCurrentCutoffPeriod,
+  getOrderStatusLabel,
   getTodayIsoDate,
   RemittanceOrder,
 } from '../../models/accounting.models';
@@ -68,7 +70,7 @@ import { SupabaseService } from '../../services/supabase.service';
 
           <div>
             <label for="att-cutoff" class="block text-sm font-medium text-slate-700 mb-1">
-              Fecha de Corte (cutoff_period)
+              Fecha de Corte
             </label>
             <input
               id="att-cutoff"
@@ -93,9 +95,9 @@ import { SupabaseService } from '../../services/supabase.service';
               required
               class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
             >
-              <option value="RATE">RATE (Tasa directa del bot)</option>
-              <option value="FIXED_FEE">FIXED_FEE (Comisión fija)</option>
-              <option value="PERCENTAGE">PERCENTAGE (Porcentaje)</option>
+              <option value="RATE">Tasa directa del bot</option>
+              <option value="FIXED_FEE">Comisión fija</option>
+              <option value="PERCENTAGE">Porcentaje</option>
             </select>
           </div>
 
@@ -224,7 +226,7 @@ import { SupabaseService } from '../../services/supabase.service';
                 </span>
               } @else {
                 <span>
-                  En modo <strong>{{ botQuoteMode() }}</strong> ingresa el monto exacto a entregar arrojado por el bot.
+                  En modo <strong>{{ getBotQuoteModeLabel(botQuoteMode()) }}</strong> ingresa el monto exacto a entregar arrojado por el bot.
                   El cálculo oficial de rentabilidad lo ejecuta PostgreSQL.
                 </span>
               }
@@ -277,7 +279,7 @@ import { SupabaseService } from '../../services/supabase.service';
                       {{ order.origin_account }} → {{ order.destination_account }}
                     </td>
                     <td class="px-4 py-3 text-xs text-slate-600">
-                      {{ order.bot_quote_mode }} ({{ order.bot_quote_value | number: '1.2-4' }})
+                      {{ getBotQuoteModeLabel(order.bot_quote_mode) }} ({{ order.bot_quote_value | number: '1.2-4' }})
                     </td>
                     <td class="px-4 py-3 text-right font-mono">
                       {{ order.amount_received_origin | number: '1.2-4' }} {{ order.origin_account }}
@@ -295,7 +297,7 @@ import { SupabaseService } from '../../services/supabase.service';
                           'bg-red-100 text-red-800': order.status === 'CANCELLED'
                         }"
                       >
-                        {{ order.status }}
+                        {{ getOrderStatusLabel(order.status) }}
                       </span>
                     </td>
                     <td class="px-4 py-3 text-slate-500 text-xs max-w-xs truncate">
@@ -313,6 +315,9 @@ import { SupabaseService } from '../../services/supabase.service';
 })
 export class AtencionComponent implements OnInit {
   private supabase = inject(SupabaseService);
+
+  readonly getBotQuoteModeLabel = getBotQuoteModeLabel;
+  readonly getOrderStatusLabel = getOrderStatusLabel;
 
   readonly accounts = signal<BinanceAccount[]>([]);
   readonly orders = signal<RemittanceOrder[]>([]);
@@ -417,7 +422,7 @@ export class AtencionComponent implements OnInit {
     }
 
     if (this.botQuoteMode() === 'RATE' && this.botQuoteValue() <= 0) {
-      this.errorMessage.set('En modo RATE la tasa del bot debe ser mayor que cero.');
+      this.errorMessage.set('En modo Tasa directa del bot, la tasa debe ser mayor que cero.');
       return;
     }
 

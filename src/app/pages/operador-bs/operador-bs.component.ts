@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import {
   CashLedgerEntry,
   getCurrentCutoffPeriod,
+  getOrderStatusLabel,
   getTodayIsoDate,
   RemittanceOrder,
   roundToDecimals,
@@ -27,7 +28,7 @@ interface VesOrderQueueItem {
         <div>
           <h1 class="text-2xl font-bold text-slate-800">Bandeja Operador Bs (VES)</h1>
           <p class="text-sm text-slate-500">
-            Cola de órdenes destino VES con pagos 1:N. Cada abono actualiza automáticamente el estado (PENDING → PARTIAL → COMPLETED) en PostgreSQL.
+            Cola de órdenes destino VES con pagos 1:N. Cada abono actualiza automáticamente el estado (Pendiente → Parcial → Completada) en PostgreSQL.
           </p>
         </div>
 
@@ -93,7 +94,7 @@ interface VesOrderQueueItem {
                             'bg-blue-100 text-blue-800': item.order.status === 'PARTIAL'
                           }"
                         >
-                          {{ item.order.status }}
+                          {{ getOrderStatusLabel(item.order.status) }}
                         </span>
                         <span class="text-xs text-slate-400 font-mono">
                           #{{ item.order.id.slice(0, 8) }}
@@ -276,6 +277,8 @@ interface VesOrderQueueItem {
 export class OperadorBsComponent implements OnInit {
   private supabase = inject(SupabaseService);
 
+  readonly getOrderStatusLabel = getOrderStatusLabel;
+
   readonly orders = signal<RemittanceOrder[]>([]);
   readonly vesPayouts = signal<CashLedgerEntry[]>([]);
   readonly selectedOrderId = signal<string | null>(null);
@@ -428,7 +431,7 @@ export class OperadorBsComponent implements OnInit {
     }
 
     this.successMessage.set(
-      `Pago registrado. Estado actual de orden #${selected.order.id.slice(0, 8)}: ${data.new_order_status} (Total pagado: ${data.total_paid_dest} VES).`
+      `Pago registrado. Estado actual de orden #${selected.order.id.slice(0, 8)}: ${getOrderStatusLabel(data.new_order_status)} (Total pagado: ${data.total_paid_dest} VES).`
     );
 
     this.payoutNotes.set('');
