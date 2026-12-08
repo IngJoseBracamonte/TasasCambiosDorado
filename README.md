@@ -9,7 +9,13 @@ Sistema de gestión y cálculo de tasas de cambio con auditoría automática, co
 
 ## Estructura del Proyecto
 
-- `supabase/schema.sql`: Script SQL completo con tablas (`profiles`, `exchange_rates`, `audit_logs`), políticas RLS, función de cálculo y trigger de auditoría automática.
+- `AGENTS.md`: **Orquestador Maestro Multi-Agente** bajo **Organic-Driven Development (ODD)** con las 7 etapas documentadas (`Authorize`, `Explore`, `Resolve Uncertainty`, `Classify`, `Track Before First Write`, `Implement`, `Verify & Evidence`).
+- `.agents/skills/`: Perfiles operativos especializados por rol:
+  - `backend-odd/SKILL.md`: Agente Backend (Supabase/PostgreSQL) con **ODD + Unit Testing (AAA)** obligatorio.
+  - `frontend-odd/SKILL.md`: Agente Frontend (Angular 19) con **paridad arquitectónica ODD** respecto al Backend.
+  - `qa-functional/SKILL.md`: Agente QA Funcional que audita la documentación ODD y diseña/ejecuta **Casos de Uso (`CU-XXX`)** por característica.
+- `odd/`: Plantillas (`odd/templates/`) e historial por característica (`odd/features/<feature-slug>/`).
+- `supabase/schema.sql`: Script SQL completo con tablas (`profiles`, `exchange_rates`, `audit_logs`), políticas RLS, columna generada de cálculo y trigger de auditoría automática.
 - `src/app/services/supabase.service.ts`: Servicio único para autenticación, consultas y llamadas RPC a Supabase.
 - `src/app/guards/role.guard.ts`: Guard de rutas basado en el rol del usuario (`admin`, `operador`).
 - `src/app/pages/`:
