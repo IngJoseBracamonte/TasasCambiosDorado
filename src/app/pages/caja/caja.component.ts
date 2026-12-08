@@ -1,6 +1,8 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute, Router } from '@angular/router';
 import {
   BinanceAccount,
   CashCategory,
@@ -11,6 +13,7 @@ import {
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
   getTodayIsoDate,
+  OwnerAccount,
   P2pDirection,
   RemittanceOrder,
   roundToDecimals,
@@ -195,18 +198,38 @@ interface NonVesOrderQueueItem {
 
               <div>
                 <label for="ce-account" class="block text-xs font-medium text-slate-700 mb-1">
-                  Moneda Binance
+                  Moneda
                 </label>
                 <select
                   id="ce-account"
                   [ngModel]="entryAccount()"
-                  (ngModelChange)="entryAccount.set($event)"
+                  (ngModelChange)="onEntryAccountChange($event)"
                   name="entryAccount"
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
                   @for (acc of accounts(); track acc.code) {
                     <option [value]="acc.code">{{ acc.code }} — {{ acc.name }}</option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label for="ce-owner-account" class="block text-xs font-medium text-slate-700 mb-1">
+                  Cuenta / Dueño (Opcional)
+                </label>
+                <select
+                  id="ce-owner-account"
+                  [ngModel]="entryOwnerAccountId()"
+                  (ngModelChange)="entryOwnerAccountId.set($event)"
+                  name="entryOwnerAccountId"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Sin cuenta específica</option>
+                  @for (oa of availableEntryOwnerAccounts(); track oa.id) {
+                    <option [value]="oa.id">
+                      {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                    </option>
                   }
                 </select>
               </div>
@@ -229,7 +252,7 @@ interface NonVesOrderQueueItem {
                 />
               </div>
 
-              <div class="md:col-span-2">
+              <div>
                 <label for="ce-notes" class="block text-xs font-medium text-slate-700 mb-1">
                   Nota / Concepto Exacto
                 </label>
@@ -239,7 +262,7 @@ interface NonVesOrderQueueItem {
                   [ngModel]="entryNotes()"
                   (ngModelChange)="entryNotes.set($event)"
                   name="entryNotes"
-                  placeholder="Ej. 4x1000 Bancolombia / Comisión BancoEstado 300 CLP"
+                  placeholder="Ej. 4x1000 Bancolombia / Comisión 300 CLP"
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -676,7 +699,28 @@ interface NonVesOrderQueueItem {
             </p>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            @if (selectedOwnerAccountId()) {
+              <span
+                class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-100 text-amber-900 text-xs font-semibold"
+              >
+                Cuenta:
+                @if (selectedOwnerAccountInfo(); as oaInfo) {
+                  {{ oaInfo.account_name }} ({{ oaInfo.owner_name }})
+                } @else {
+                  Cuenta seleccionada
+                }
+                <button
+                  type="button"
+                  (click)="clearOwnerAccountFilter()"
+                  class="ml-1 px-1.5 py-0.5 rounded-full bg-amber-200 hover:bg-amber-300 text-amber-900 text-[11px] font-bold transition"
+                  title="Quitar filtro de cuenta"
+                >
+                  Quitar filtro
+                </button>
+              </span>
+            }
+
             <label for="caja-filter" class="text-xs font-medium text-slate-600">Moneda:</label>
             <select
               id="caja-filter"
@@ -757,7 +801,12 @@ interface NonVesOrderQueueItem {
                           >
                             {{ row.entry_type === 'INGRESO' ? '+' : '-' }}{{ row.amount | number: '1.2-4' }}
                           </td>
-                          <td class="px-4 py-2.5 font-semibold text-slate-800">{{ row.account_code }}</td>
+                          <td class="px-4 py-2.5 font-semibold text-slate-800">
+                            <div>{{ row.account_code }}</div>
+                            @if (getOwnerAccountLabel(row.owner_account_id); as accountLabel) {
+                              <div class="text-[11px] font-normal text-slate-500">{{ accountLabel }}</div>
+                            }
+                          </td>
                           <td class="px-4 py-2.5">
                             <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-mono">
                               {{ getCashCategoryLabel(row.category) }}
@@ -784,16 +833,21 @@ interface NonVesOrderQueueItem {
 })
 export class CajaComponent implements OnInit {
   private supabase = inject(SupabaseService);
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private destroyRef = inject(DestroyRef);
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
   readonly getCashCategoryLabel = getCashCategoryLabel;
 
   readonly activeTab = signal<ControlTab>('entry');
   readonly accounts = signal<BinanceAccount[]>([]);
+  readonly ownerAccounts = signal<OwnerAccount[]>([]);
   readonly ledger = signal<CashLedgerEntry[]>([]);
   readonly dailyRates = signal<DailyRate[]>([]);
   readonly nonVesOrders = signal<RemittanceOrder[]>([]);
   readonly selectedCurrencyFilter = signal<string>('ALL');
+  readonly selectedOwnerAccountId = signal<string | null>(null);
 
   readonly loading = signal(false);
   readonly saving = signal(false);
@@ -806,6 +860,7 @@ export class CajaComponent implements OnInit {
   readonly entryCategory = signal<CashCategory>('GASTO_BANCARIO');
   readonly entryType = signal<CashEntryType>('EGRESO');
   readonly entryAccount = signal('COP');
+  readonly entryOwnerAccountId = signal('');
   readonly entryAmount = signal<number>(0);
   readonly entryNotes = signal('');
 
@@ -835,6 +890,27 @@ export class CajaComponent implements OnInit {
   readonly nonUsdtAccounts = computed(() =>
     this.accounts().filter((acc) => acc.code !== 'USDT')
   );
+
+  readonly availableEntryOwnerAccounts = computed(() => {
+    const currency = this.entryAccount();
+    return this.ownerAccounts().filter((oa) => oa.is_active && oa.account_code === currency);
+  });
+
+  readonly ownerAccountMap = computed(() => {
+    const map = new Map<string, OwnerAccount>();
+    for (const oa of this.ownerAccounts()) {
+      map.set(oa.id, oa);
+    }
+    return map;
+  });
+
+  readonly selectedOwnerAccountInfo = computed(() => {
+    const id = this.selectedOwnerAccountId();
+    if (!id) {
+      return null;
+    }
+    return this.ownerAccountMap().get(id) ?? null;
+  });
 
   readonly impliedP2pRate = computed(() => {
     const cur = this.p2pCurrencyAmount();
@@ -909,12 +985,53 @@ export class CajaComponent implements OnInit {
   });
 
   async ngOnInit(): Promise<void> {
+    this.selectedOwnerAccountId.set(this.route.snapshot.queryParamMap.get('ownerAccountId'));
+
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const nextOwnerId = params.get('ownerAccountId');
+        if (nextOwnerId !== this.selectedOwnerAccountId()) {
+          this.selectedOwnerAccountId.set(nextOwnerId);
+          void this.loadAll();
+        }
+      });
+
     await this.loadAll();
   }
 
   onCurrencyFilterChange(event: Event): void {
     const target = event.target as HTMLSelectElement;
     this.selectedCurrencyFilter.set(target.value);
+  }
+
+  onEntryAccountChange(accountCode: string): void {
+    this.entryAccount.set(accountCode);
+    const currentOwnerId = this.entryOwnerAccountId();
+    if (currentOwnerId) {
+      const selected = this.ownerAccountMap().get(currentOwnerId);
+      if (!selected || selected.account_code !== accountCode) {
+        this.entryOwnerAccountId.set('');
+      }
+    }
+  }
+
+  async clearOwnerAccountFilter(): Promise<void> {
+    this.selectedOwnerAccountId.set(null);
+    await this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { ownerAccountId: null },
+      queryParamsHandling: 'merge',
+    });
+    await this.loadAll();
+  }
+
+  getOwnerAccountLabel(ownerAccountId: string | null | undefined): string | null {
+    if (!ownerAccountId) {
+      return null;
+    }
+    const found = this.ownerAccountMap().get(ownerAccountId);
+    return found ? `${found.account_name} (${found.owner_name})` : null;
   }
 
   onEntryCategoryChange(category: CashCategory): void {
@@ -937,9 +1054,15 @@ export class CajaComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const [accountsRes, ledgerRes, ratesRes, ordersRes] = await Promise.all([
+    const ownerAccountFilter = this.selectedOwnerAccountId() ?? undefined;
+
+    const [accountsRes, ownerAccountsRes, ledgerRes, ratesRes, ordersRes] = await Promise.all([
       this.supabase.getBinanceAccounts(),
-      this.supabase.getCashLedger({ limit: 300 }),
+      this.supabase.getOwnerAccounts(),
+      this.supabase.getCashLedger({
+        ownerAccountId: ownerAccountFilter,
+        limit: 300,
+      }),
       this.supabase.getDailyRates(),
       this.supabase.getOrders({
         excludeDestinationAccount: 'VES',
@@ -951,13 +1074,18 @@ export class CajaComponent implements OnInit {
     this.loading.set(false);
 
     const firstError =
-      accountsRes.error ?? ledgerRes.error ?? ratesRes.error ?? ordersRes.error;
+      accountsRes.error ??
+      ownerAccountsRes.error ??
+      ledgerRes.error ??
+      ratesRes.error ??
+      ordersRes.error;
     if (firstError) {
       this.errorMessage.set(`Error cargando datos de Caja: ${firstError.message}`);
       return;
     }
 
     this.accounts.set(accountsRes.data ?? []);
+    this.ownerAccounts.set(ownerAccountsRes.data ?? []);
     this.ledger.set(ledgerRes.data ?? []);
     this.dailyRates.set(ratesRes.data ?? []);
     this.nonVesOrders.set(ordersRes.data ?? []);
@@ -987,6 +1115,7 @@ export class CajaComponent implements OnInit {
       entry_type: effectiveType,
       category: this.entryCategory(),
       amount: this.entryAmount(),
+      owner_account_id: this.entryOwnerAccountId() || null,
       notes: this.entryNotes().trim() || null,
     });
     this.saving.set(false);
@@ -997,9 +1126,10 @@ export class CajaComponent implements OnInit {
     }
 
     this.successMessage.set(
-      `${data.entry_type} de ${data.amount} ${data.account_code} (${data.category}) registrado en Caja.`
+      `${data.entry_type} de ${data.amount} ${data.account_code} (${getCashCategoryLabel(data.category)}) registrado en Caja.`
     );
     this.entryAmount.set(0);
+    this.entryOwnerAccountId.set('');
     this.entryNotes.set('');
     await this.loadAll();
   }

@@ -83,6 +83,7 @@ export interface CashLedgerEntry {
   amount: number;
   usdt_pair_amount: number | null;
   order_id: string | null;
+  owner_account_id?: string | null;
   notes: string | null;
   created_by: string;
   created_at: string;
@@ -97,6 +98,73 @@ export interface CreateCashEntryDto {
   amount: number;
   usdt_pair_amount?: number | null;
   order_id?: string | null;
+  owner_account_id?: string | null;
+  notes?: string | null;
+}
+
+export interface OwnerAccount {
+  id: string;
+  owner_name: string;
+  account_name: string;
+  account_code: string;
+  opening_balance: number;
+  is_active: boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreateOwnerAccountDto {
+  owner_name: string;
+  account_name: string;
+  account_code: string;
+  opening_balance: number;
+}
+
+export interface OwnerAccountBalance {
+  owner_account_id: string;
+  account_name: string;
+  owner_name: string;
+  account_code: string;
+  opening_balance: number;
+  total_ingresos: number;
+  total_egresos: number;
+  current_balance: number;
+  movements_count: number;
+  is_active: boolean;
+}
+
+export interface DailyCashClosingRow {
+  operation_date: string;
+  cutoff_period: string;
+  account_code: string;
+  total_ingresos: number;
+  total_egresos: number;
+  total_bank_fees: number;
+  net_day_balance: number;
+  movements_count: number;
+}
+
+export interface DailyCashClosingRecord {
+  id: string;
+  closing_date: string;
+  cutoff_period: string;
+  owner_account_id: string | null;
+  account_code: string;
+  expected_balance: number;
+  actual_balance: number;
+  difference: number;
+  notes: string | null;
+  closed_by: string;
+  created_at: string;
+}
+
+export interface CreateDailyCashClosingDto {
+  closing_date: string;
+  cutoff_period: string;
+  owner_account_id?: string | null;
+  account_code: string;
+  expected_balance: number;
+  actual_balance: number;
   notes?: string | null;
 }
 
@@ -281,6 +349,16 @@ export function calculatePreviewDeliveryAmount(
   }
 
   return roundToDecimals(amountReceivedOrigin * botQuoteValue, 4);
+}
+
+export function calculateClosingDifferencePreview(
+  expectedBalance: number,
+  actualBalance: number
+): number | null {
+  if (!Number.isFinite(expectedBalance) || !Number.isFinite(actualBalance)) {
+    return null;
+  }
+  return roundToDecimals(actualBalance - expectedBalance, 4);
 }
 
 export function getTodayIsoDate(): string {

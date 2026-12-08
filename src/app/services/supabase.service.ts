@@ -7,11 +7,17 @@ import {
   CashCategory,
   CashLedgerEntry,
   CreateCashEntryDto,
+  CreateDailyCashClosingDto,
+  CreateOwnerAccountDto,
   CreateRemittanceOrderDto,
+  DailyCashClosingRecord,
+  DailyCashClosingRow,
   DailyNetProfit,
   DailyRate,
   OrderProfitability,
   OrderStatus,
+  OwnerAccount,
+  OwnerAccountBalance,
   Profile,
   RegisterOrderPayoutDto,
   RegisterOrderPayoutResult,
@@ -34,6 +40,7 @@ export interface OrdersFilter {
 
 export interface CashLedgerFilter {
   accountCode?: string;
+  ownerAccountId?: string;
   orderIds?: string[];
   categories?: CashCategory[];
   limit?: number;
@@ -199,7 +206,7 @@ export class SupabaseService {
     let query = this.supabase
       .from('cash_ledger')
       .select(
-        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -207,6 +214,10 @@ export class SupabaseService {
 
     if (filters.accountCode) {
       query = query.eq('account_code', filters.accountCode);
+    }
+
+    if (filters.ownerAccountId) {
+      query = query.eq('owner_account_id', filters.ownerAccountId);
     }
 
     if (filters.orderIds && filters.orderIds.length > 0) {
@@ -233,14 +244,109 @@ export class SupabaseService {
         amount: dto.amount,
         usdt_pair_amount: dto.usdt_pair_amount ?? null,
         order_id: dto.order_id ?? null,
+        owner_account_id: dto.owner_account_id ?? null,
         notes: dto.notes ?? null,
       })
       .select(
-        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
       )
       .single();
 
     return { data: (data as CashLedgerEntry | null) ?? null, error };
+  }
+
+  async getOwnerAccounts(): Promise<QueryResult<OwnerAccount[]>> {
+    const { data, error } = await this.supabase
+      .from('owner_accounts')
+      .select(
+        'id, owner_name, account_name, account_code, opening_balance, is_active, created_by, created_at'
+      )
+      .order('account_name', { ascending: true });
+
+    return { data: (data as OwnerAccount[] | null) ?? null, error };
+  }
+
+  async createOwnerAccount(dto: CreateOwnerAccountDto): Promise<QueryResult<OwnerAccount>> {
+    const { data, error } = await this.supabase
+      .from('owner_accounts')
+      .insert({
+        owner_name: dto.owner_name,
+        account_name: dto.account_name,
+        account_code: dto.account_code,
+        opening_balance: dto.opening_balance,
+      })
+      .select(
+        'id, owner_name, account_name, account_code, opening_balance, is_active, created_by, created_at'
+      )
+      .single();
+
+    return { data: (data as OwnerAccount | null) ?? null, error };
+  }
+
+  async getOwnerAccountsBalance(): Promise<QueryResult<OwnerAccountBalance[]>> {
+    const { data, error } = await this.supabase
+      .from('v_owner_accounts_balance')
+      .select(
+        'owner_account_id, account_name, owner_name, account_code, opening_balance, total_ingresos, total_egresos, current_balance, movements_count, is_active'
+      )
+      .order('current_balance', { ascending: false })
+      .order('account_name', { ascending: true });
+
+    return { data: (data as OwnerAccountBalance[] | null) ?? null, error };
+  }
+
+  async getDailyCashClosingSummary(
+    operationDate?: string
+  ): Promise<QueryResult<DailyCashClosingRow[]>> {
+    let query = this.supabase
+      .from('v_daily_cash_closing')
+      .select(
+        'operation_date, cutoff_period, account_code, total_ingresos, total_egresos, total_bank_fees, net_day_balance, movements_count'
+      )
+      .order('operation_date', { ascending: false })
+      .order('account_code', { ascending: true });
+
+    if (operationDate) {
+      query = query.eq('operation_date', operationDate);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as DailyCashClosingRow[] | null) ?? null, error };
+  }
+
+  async getDailyCashClosings(limit = 50): Promise<QueryResult<DailyCashClosingRecord[]>> {
+    const { data, error } = await this.supabase
+      .from('daily_cash_closings')
+      .select(
+        'id, closing_date, cutoff_period, owner_account_id, account_code, expected_balance, actual_balance, difference, notes, closed_by, created_at'
+      )
+      .order('closing_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as DailyCashClosingRecord[] | null) ?? null, error };
+  }
+
+  async createDailyCashClosing(
+    dto: CreateDailyCashClosingDto
+  ): Promise<QueryResult<DailyCashClosingRecord>> {
+    const { data, error } = await this.supabase
+      .from('daily_cash_closings')
+      .insert({
+        closing_date: dto.closing_date,
+        cutoff_period: dto.cutoff_period,
+        owner_account_id: dto.owner_account_id ?? null,
+        account_code: dto.account_code,
+        expected_balance: dto.expected_balance,
+        actual_balance: dto.actual_balance,
+        notes: dto.notes ?? null,
+      })
+      .select(
+        'id, closing_date, cutoff_period, owner_account_id, account_code, expected_balance, actual_balance, difference, notes, closed_by, created_at'
+      )
+      .single();
+
+    return { data: (data as DailyCashClosingRecord | null) ?? null, error };
   }
 
   async registerP2pConversion(

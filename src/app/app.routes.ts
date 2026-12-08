@@ -3,6 +3,7 @@ import { homeRedirectGuard, roleGuard } from './guards/role.guard';
 import { AtencionComponent } from './pages/atencion/atencion.component';
 import { AuditComponent } from './pages/audit/audit.component';
 import { CajaComponent } from './pages/caja/caja.component';
+import { CierreCajaComponent } from './pages/cierre-caja/cierre-caja.component';
 import { LoginComponent } from './pages/login/login.component';
 import { OperadorBsComponent } from './pages/operador-bs/operador-bs.component';
 import { RentabilidadComponent } from './pages/rentabilidad/rentabilidad.component';
@@ -22,6 +23,11 @@ export const routes: Routes = [
   {
     path: 'caja',
     component: CajaComponent,
+    canActivate: [roleGuard(['admin', 'operador_control'])],
+  },
+  {
+    path: 'cierre-caja',
+    component: CierreCajaComponent,
     canActivate: [roleGuard(['admin', 'operador_control'])],
   },
   {
