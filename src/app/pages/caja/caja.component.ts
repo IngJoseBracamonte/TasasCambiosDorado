@@ -1066,13 +1066,22 @@ interface NonVesOrderQueueItem {
                                   Corte cerrado
                                 </span>
                               } @else {
-                                <button
-                                  type="button"
-                                  (click)="openEditModal(row)"
-                                  class="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium transition"
-                                >
-                                  Editar
-                                </button>
+                                <div class="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    (click)="openEditModal(row)"
+                                    class="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium transition"
+                                  >
+                                    Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    (click)="confirmDeleteEntry(row)"
+                                    class="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium transition"
+                                  >
+                                    Eliminar
+                                  </button>
+                                </div>
                               }
                             </td>
                           }
@@ -1923,6 +1932,28 @@ export class CajaComponent implements OnInit {
 
   isEntryInClosedCutoff(_entry: CashLedgerEntry): boolean {
     return false;
+  }
+
+  async confirmDeleteEntry(entry: CashLedgerEntry): Promise<void> {
+    const reason = window.prompt(
+      `¿Seguro que deseas eliminar este movimiento (${entry.amount} ${entry.account_code})?\n\nEscribe el motivo obligatorio:`
+    );
+    if (reason === null) {
+      return;
+    }
+    if (!reason.trim()) {
+      this.errorMessage.set('El motivo de eliminación es obligatorio.');
+      return;
+    }
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const { error } = await this.supabase.deleteCashLedgerEntry(entry.id, reason.trim());
+    if (error) {
+      this.errorMessage.set(`Error al eliminar movimiento: ${error.message}`);
+      return;
+    }
+    this.successMessage.set('Movimiento eliminado y registrado en auditoría.');
+    await this.loadAll();
   }
 
   openEditModal(entry: CashLedgerEntry): void {

@@ -533,6 +533,15 @@ export class SupabaseService {
     return { data: (data as CashLedgerEntry | null) ?? null, error };
   }
 
+  async deleteCashLedgerEntry(entryId: string, reason: string): Promise<QueryResult<boolean>> {
+    const { data, error } = await this.supabase.rpc('delete_cash_ledger_entry', {
+      p_entry_id: entryId,
+      p_reason: reason,
+    });
+
+    return { data: (data as boolean | null) ?? null, error };
+  }
+
   async updateRemittanceOrder(dto: UpdateRemittanceOrderDto): Promise<QueryResult<RemittanceOrder>> {
     const { data, error } = await this.supabase.rpc('update_remittance_order', {
       p_order_id: dto.p_order_id,
