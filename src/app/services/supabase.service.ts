@@ -16,6 +16,7 @@ import {
   DailyCashClosingRow,
   DailyNetProfit,
   DailyRate,
+  HumanizedAuditLog,
   OrderProfitability,
   OrderStatus,
   OwnerAccount,
@@ -23,6 +24,8 @@ import {
   Profile,
   RegisterInternalAccountTransferDto,
   RegisterInternalAccountTransferResult,
+  UpdateCashLedgerEntryDto,
+  UpdateRemittanceOrderDto,
   RegisterOrderPayoutDto,
   RegisterOrderPayoutResult,
   RegisterP2pConversionDto,
@@ -515,13 +518,46 @@ export class SupabaseService {
     return { data: (data as Cutoff | null) ?? null, error };
   }
 
-  async getAuditLogs(limit = 100): Promise<QueryResult<AuditLog[]>> {
+  async updateCashLedgerEntry(dto: UpdateCashLedgerEntryDto): Promise<QueryResult<CashLedgerEntry>> {
+    const { data, error } = await this.supabase.rpc('update_cash_ledger_entry', {
+      p_entry_id: dto.p_entry_id,
+      p_amount: dto.p_amount,
+      p_owner_account_id: dto.p_owner_account_id ?? null,
+      p_voucher_date: dto.p_voucher_date ?? null,
+      p_processed_date: dto.p_processed_date ?? null,
+      p_category: dto.p_category ?? null,
+      p_notes: dto.p_notes ?? null,
+      p_reason: dto.p_reason,
+    });
+
+    return { data: (data as CashLedgerEntry | null) ?? null, error };
+  }
+
+  async updateRemittanceOrder(dto: UpdateRemittanceOrderDto): Promise<QueryResult<RemittanceOrder>> {
+    const { data, error } = await this.supabase.rpc('update_remittance_order', {
+      p_order_id: dto.p_order_id,
+      p_origin_owner_account_id: dto.p_origin_owner_account_id ?? null,
+      p_amount_received_origin: dto.p_amount_received_origin,
+      p_amount_to_deliver_dest: dto.p_amount_to_deliver_dest,
+      p_bot_quote_value: dto.p_bot_quote_value ?? null,
+      p_voucher_date: dto.p_voucher_date ?? null,
+      p_processed_date: dto.p_processed_date ?? null,
+      p_notes: dto.p_notes ?? null,
+      p_reason: dto.p_reason,
+    });
+
+    return { data: (data as RemittanceOrder | null) ?? null, error };
+  }
+
+  async getAuditLogs(limit = 200): Promise<QueryResult<HumanizedAuditLog[]>> {
     const { data, error } = await this.supabase
-      .from('audit_logs')
-      .select('id, user_id, tabla, accion, datos_anteriores, datos_nuevos, created_at')
+      .from('v_audit_logs_humanized')
+      .select(
+        'id, user_id, user_email, user_full_name, user_role, tabla, accion, reason, datos_anteriores, datos_nuevos, created_at'
+      )
       .order('created_at', { ascending: false })
       .limit(limit);
 
-    return { data: (data as AuditLog[] | null) ?? null, error };
+    return { data: (data as HumanizedAuditLog[] | null) ?? null, error };
   }
 }

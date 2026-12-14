@@ -1008,6 +1008,9 @@ interface NonVesOrderQueueItem {
                         <th class="px-4 py-2.5">Categoría</th>
                         <th class="px-4 py-2.5">Nota</th>
                         <th class="px-4 py-2.5">Corte</th>
+                        @if (isAdminOrControl()) {
+                          <th class="px-4 py-2.5 text-right">Acción</th>
+                        }
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
@@ -1053,6 +1056,26 @@ interface NonVesOrderQueueItem {
                           <td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">
                             {{ row.cutoff_period }}
                           </td>
+                          @if (isAdminOrControl()) {
+                            <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                              @if (isEntryInClosedCutoff(row)) {
+                                <span
+                                  class="inline-flex items-center px-2 py-1 rounded text-[11px] font-medium bg-slate-100 text-slate-400 cursor-not-allowed"
+                                  title="Este movimiento pertenece a un corte cerrado y no puede editarse"
+                                >
+                                  Corte cerrado
+                                </span>
+                              } @else {
+                                <button
+                                  type="button"
+                                  (click)="openEditModal(row)"
+                                  class="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium transition"
+                                >
+                                  Editar
+                                </button>
+                              }
+                            </td>
+                          }
                         </tr>
                       }
                     </tbody>
@@ -1064,6 +1087,153 @@ interface NonVesOrderQueueItem {
         }
       </div>
     </div>
+
+    <!-- Modal de Edición Controlada de Movimiento de Caja -->
+    @if (editingEntry(); as entry) {
+      <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div>
+              <h3 class="text-base font-bold text-slate-800">Editar Movimiento de Caja</h3>
+              <p class="text-xs text-slate-500">
+                {{ entry.account_code }} · {{ getCashEntryTypeLabel(entry.entry_type) }} · Corte {{ entry.cutoff_period }}
+              </p>
+            </div>
+            <button
+              type="button"
+              (click)="closeEditModal()"
+              class="text-slate-400 hover:text-slate-600 text-lg font-bold px-2"
+            >
+              ×
+            </button>
+          </div>
+
+          <form (ngSubmit)="saveEditedEntry()" class="p-5 space-y-4">
+            @if (editError()) {
+              <div class="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
+                {{ editError() }}
+              </div>
+            }
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Monto *</label>
+                <input
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  required
+                  [ngModel]="editAmount()"
+                  (ngModelChange)="editAmount.set($event)"
+                  name="editAmount"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Cuenta con Dueño / Sin Dueño</label>
+                <select
+                  [ngModel]="editOwnerAccountId()"
+                  (ngModelChange)="editOwnerAccountId.set($event)"
+                  name="editOwnerAccountId"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                >
+                  <option value="">Sin Dueño (Caja General)</option>
+                  @for (acc of ownerAccounts(); track acc.id) {
+                    <option [value]="acc.id">{{ acc.owner_name }} — {{ acc.account_name }}</option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Fecha Comprobante</label>
+                <input
+                  type="date"
+                  [ngModel]="editVoucherDate()"
+                  (ngModelChange)="editVoucherDate.set($event)"
+                  name="editVoucherDate"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Fecha Proceso</label>
+                <input
+                  type="date"
+                  [ngModel]="editProcessedDate()"
+                  (ngModelChange)="editProcessedDate.set($event)"
+                  name="editProcessedDate"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Categoría</label>
+              <select
+                [ngModel]="editCategory()"
+                (ngModelChange)="editCategory.set($event)"
+                name="editCategory"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+              >
+                <option value="ORDEN_CLIENTE">Orden de Cliente</option>
+                <option value="PAGO_PROVEEDOR">Pago a Proveedor</option>
+                <option value="COMPRA_DIVISA">Compra de Divisa / P2P</option>
+                <option value="GASTO_OPERATIVO">Gasto Operativo</option>
+                <option value="AJUSTE_CAJA">Ajuste de Caja</option>
+                <option value="RETIRO_SOCIO">Retiro de Socio</option>
+                <option value="APORTE_SOCIO">Aporte de Socio</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">Notas</label>
+              <input
+                type="text"
+                [ngModel]="editNotes()"
+                (ngModelChange)="editNotes.set($event)"
+                name="editNotes"
+                placeholder="Observaciones opcionales"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-slate-700 mb-1">
+                Motivo de edición <span class="text-red-600">*</span>
+              </label>
+              <textarea
+                rows="2"
+                required
+                [ngModel]="editReason()"
+                (ngModelChange)="editReason.set($event)"
+                name="editReason"
+                placeholder="Ej: Corrección de monto según comprobante bancario #1234"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+              ></textarea>
+            </div>
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                (click)="closeEditModal()"
+                [disabled]="editSaving()"
+                class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50 transition disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                [disabled]="editSaving()"
+                class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold transition disabled:opacity-50"
+              >
+                {{ editSaving() ? 'Guardando...' : 'Guardar Cambios' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    }
   `,
 })
 export class CajaComponent implements OnInit {
@@ -1092,6 +1262,22 @@ export class CajaComponent implements OnInit {
   readonly exportingOrders = signal(false);
   readonly errorMessage = signal('');
   readonly successMessage = signal('');
+
+  readonly isAdminOrControl = computed(() => {
+    const role = this.supabase.currentProfile()?.role;
+    return role === 'admin' || role === 'operador_control';
+  });
+
+  readonly editingEntry = signal<CashLedgerEntry | null>(null);
+  readonly editAmount = signal<number>(0);
+  readonly editOwnerAccountId = signal<string>('');
+  readonly editVoucherDate = signal<string>('');
+  readonly editProcessedDate = signal<string>('');
+  readonly editCategory = signal<string>('AJUSTE_CAJA');
+  readonly editNotes = signal<string>('');
+  readonly editReason = signal<string>('');
+  readonly editSaving = signal(false);
+  readonly editError = signal('');
 
   // Tab 1: Ingreso / Egreso Caja
   readonly entryDate = signal(getTodayIsoDate());
@@ -1732,6 +1918,75 @@ export class CajaComponent implements OnInit {
       `Tasa base guardada: ${data.account_code} = ${data.manual_usdt_rate} / USDT (${data.rate_date}).`
     );
     this.rateValue.set(0);
+    await this.loadAll();
+  }
+
+  isEntryInClosedCutoff(entry: CashLedgerEntry): boolean {
+    if (!entry.cutoff_id) {
+      return false;
+    }
+    const cutoff = this.cutoffs().find((c) => c.id === entry.cutoff_id);
+    return cutoff?.status === 'CERRADO';
+  }
+
+  openEditModal(entry: CashLedgerEntry): void {
+    this.editingEntry.set(entry);
+    this.editAmount.set(Number(entry.amount) || 0);
+    this.editOwnerAccountId.set(entry.owner_account_id ?? '');
+    this.editVoucherDate.set(entry.voucher_date ?? entry.operation_date ?? '');
+    this.editProcessedDate.set(entry.processed_date ?? entry.operation_date ?? '');
+    this.editCategory.set(entry.category ?? 'AJUSTE_CAJA');
+    this.editNotes.set(entry.notes ?? '');
+    this.editReason.set('');
+    this.editError.set('');
+  }
+
+  closeEditModal(): void {
+    this.editingEntry.set(null);
+    this.editError.set('');
+  }
+
+  async saveEditedEntry(): Promise<void> {
+    const entry = this.editingEntry();
+    if (!entry) {
+      return;
+    }
+
+    const amount = Number(this.editAmount());
+    if (!Number.isFinite(amount) || amount <= 0) {
+      this.editError.set('El monto debe ser mayor a 0.');
+      return;
+    }
+
+    const reason = this.editReason().trim();
+    if (!reason) {
+      this.editError.set('El motivo de edición es obligatorio.');
+      return;
+    }
+
+    this.editSaving.set(true);
+    this.editError.set('');
+
+    const { error } = await this.supabase.updateCashLedgerEntry({
+      p_entry_id: entry.id,
+      p_amount: amount,
+      p_owner_account_id: this.editOwnerAccountId().trim() || null,
+      p_voucher_date: this.editVoucherDate().trim() || null,
+      p_processed_date: this.editProcessedDate().trim() || null,
+      p_category: this.editCategory().trim() || null,
+      p_notes: this.editNotes().trim() || null,
+      p_reason: reason,
+    });
+
+    this.editSaving.set(false);
+
+    if (error) {
+      this.editError.set(error.message || 'No se pudo actualizar el movimiento.');
+      return;
+    }
+
+    this.editingEntry.set(null);
+    this.successMessage.set('Movimiento de caja actualizado y auditado correctamente.');
     await this.loadAll();
   }
 }

@@ -1,0 +1,12 @@
+{
+  "folders": [
+    {
+      "name": "TasasCambiosDorado",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "editor.formatOnSave": true,
+    "files.eol": "\n"
+  }
+}

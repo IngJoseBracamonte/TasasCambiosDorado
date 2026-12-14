@@ -329,6 +329,43 @@ export interface AuditLog {
   created_at: string;
 }
 
+export interface HumanizedAuditLog {
+  id: string;
+  user_id: string | null;
+  user_email: string | null;
+  user_full_name: string | null;
+  user_role: UserRole | null;
+  tabla: string;
+  accion: 'INSERT' | 'UPDATE' | 'DELETE' | string;
+  reason: string | null;
+  datos_anteriores: Record<string, unknown> | null;
+  datos_nuevos: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface UpdateCashLedgerEntryDto {
+  p_entry_id: string;
+  p_amount: number;
+  p_owner_account_id?: string | null;
+  p_voucher_date?: string | null;
+  p_processed_date?: string | null;
+  p_category?: CashCategory | string | null;
+  p_notes?: string | null;
+  p_reason: string;
+}
+
+export interface UpdateRemittanceOrderDto {
+  p_order_id: string;
+  p_origin_owner_account_id?: string | null;
+  p_amount_received_origin: number;
+  p_amount_to_deliver_dest: number;
+  p_bot_quote_value?: number | null;
+  p_voucher_date?: string | null;
+  p_processed_date?: string | null;
+  p_notes?: string | null;
+  p_reason: string;
+}
+
 export function getDefaultRouteForRole(role: UserRole): string {
   switch (role) {
     case 'admin':
