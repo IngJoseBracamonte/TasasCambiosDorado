@@ -1412,15 +1412,15 @@ export class CajaComponent implements OnInit {
     const ownerMap = new Map(this.ownerAccounts().map((a) => [a.id, `${a.owner_name} - ${a.account_name}`]));
 
     const rows = entries.map((e) => ({
-      'Fecha Comprobante': e.receipt_date ?? e.entry_date,
-      'Fecha Proceso': e.entry_date,
-      'Ingresado el': formatShortDateTime(e.created_at),
+      'Fecha Comprobante': e.voucher_date ?? e.operation_date,
+      'Fecha Proceso': e.processed_date ?? e.operation_date,
+      'Ingresado el': formatShortDateTime(e.entered_at ?? e.created_at),
       'Cuenta / Dueño': e.owner_account_id ? (ownerMap.get(e.owner_account_id) ?? 'Cuenta asignada') : 'Sin Dueño (Jefe)',
       Moneda: e.account_code,
       Tipo: getCashEntryTypeLabel(e.entry_type),
       Categoría: getCashCategoryLabel(e.category),
       Monto: e.amount,
-      'Equivalente USDT': e.usdt_equivalent ?? '',
+      'Equivalente USDT': e.usdt_pair_amount ?? '',
       'Detalle / Notas': e.notes ?? '',
     }));
 
@@ -1449,16 +1449,18 @@ export class CajaComponent implements OnInit {
       return;
     }
 
+    const ownerMap = new Map(this.ownerAccounts().map((a) => [a.id, `${a.owner_name} - ${a.account_name}`]));
+
     const rows = orders.map((o) => ({
-      'Fecha Comprobante': o.receipt_date ?? o.order_date,
-      'Fecha Proceso': o.order_date,
-      'País / Moneda Origen': o.origin_country ?? o.origin_account,
-      'Cuenta de Entrada': o.origin_account,
-      'Monto Recibido': o.amount_origin,
+      'Fecha Comprobante': o.voucher_date ?? o.operation_date,
+      'Fecha Proceso': o.processed_date ?? o.operation_date,
+      'País / Moneda Origen': o.origin_account,
+      'Cuenta de Entrada': o.origin_owner_account_id ? (ownerMap.get(o.origin_owner_account_id) ?? 'Cuenta asignada') : 'Sin Dueño (Jefe)',
+      'Monto Recibido': o.amount_received_origin,
       'Moneda Destino': o.destination_account,
-      'Monto a Entregar (Bs / Destino)': o.amount_to_deliver_dest ?? o.amount_ves ?? '',
+      'Monto a Entregar (Bs / Destino)': o.amount_to_deliver_dest,
       Estado: getOrderStatusLabel(o.status),
-      'Referencia / Notas': o.notes ?? o.client_reference ?? '',
+      'Referencia / Notas': o.notes ?? '',
     }));
 
     this.excelExport.exportToExcel(`paises-a-bs-${getTodayIsoDate()}.xlsx`, [
