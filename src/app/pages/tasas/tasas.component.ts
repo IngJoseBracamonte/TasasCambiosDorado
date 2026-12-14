@@ -463,7 +463,7 @@ export class TasasComponent implements OnInit {
         this.supabase.getRateBoardConfigs(),
         this.supabase.getRateBoardBarinas(),
         this.supabase.getBinanceAccounts(),
-        this.supabase.getDailyRates(100),
+        this.supabase.getDailyRates(),
       ]);
 
       const firstError =
