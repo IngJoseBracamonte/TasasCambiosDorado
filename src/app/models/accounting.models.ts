@@ -18,6 +18,35 @@ export type CashCategory =
 
 export type P2pDirection = 'TO_USDT' | 'FROM_USDT';
 
+export type CutoffStatus = 'ABIERTO' | 'CERRADO' | 'REABIERTO';
+
+export interface Cutoff {
+  id: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+  status: CutoffStatus;
+  closed_by: string | null;
+  closed_at: string | null;
+  reopened_by: string | null;
+  reopened_at: string | null;
+  notes: string | null;
+  snapshot_orders_count: number | null;
+  snapshot_volume_usdt: number | null;
+  snapshot_gross_profit_usdt: number | null;
+  snapshot_bank_fees_usdt: number | null;
+  snapshot_net_profit_usdt: number | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreateCutoffDto {
+  name: string;
+  start_date: string;
+  end_date: string;
+  notes?: string | null;
+}
+
 export interface Profile {
   id: string;
   email: string;
@@ -49,6 +78,10 @@ export interface RemittanceOrder {
   id: string;
   operation_date: string;
   cutoff_period: string;
+  voucher_date?: string;
+  processed_date?: string;
+  entered_at?: string;
+  cutoff_id?: string | null;
   origin_account: string;
   destination_account: string;
   bot_quote_mode: BotQuoteMode;
@@ -64,6 +97,7 @@ export interface RemittanceOrder {
 export interface CreateRemittanceOrderDto {
   operation_date: string;
   cutoff_period: string;
+  voucher_date?: string;
   origin_account: string;
   destination_account: string;
   bot_quote_mode: BotQuoteMode;
@@ -77,6 +111,10 @@ export interface CashLedgerEntry {
   id: string;
   operation_date: string;
   cutoff_period: string;
+  voucher_date?: string;
+  processed_date?: string;
+  entered_at?: string;
+  cutoff_id?: string | null;
   account_code: string;
   entry_type: CashEntryType;
   category: CashCategory;
@@ -92,6 +130,9 @@ export interface CashLedgerEntry {
 export interface CreateCashEntryDto {
   operation_date: string;
   cutoff_period: string;
+  voucher_date?: string;
+  processed_date?: string;
+  cutoff_id?: string | null;
   account_code: string;
   entry_type: CashEntryType;
   category: CashCategory;
@@ -206,6 +247,10 @@ export interface OrderProfitability {
   order_id: string;
   operation_date: string;
   cutoff_period: string;
+  voucher_date?: string;
+  processed_date?: string;
+  entered_at?: string;
+  cutoff_id?: string | null;
   origin_account: string;
   destination_account: string;
   bot_quote_mode: BotQuoteMode;
@@ -229,6 +274,7 @@ export interface OrderProfitability {
 export interface DailyNetProfit {
   operation_date: string;
   cutoff_period: string;
+  processed_date?: string;
   orders_count: number;
   volume_usdt: number;
   gross_profit_usdt: number;
@@ -374,4 +420,30 @@ export function getCurrentCutoffPeriod(): string {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');
   return `${year}-${month}-01`;
+}
+
+export function getCutoffStatusLabel(status: CutoffStatus): string {
+  switch (status) {
+    case 'ABIERTO':
+      return 'Abierto';
+    case 'CERRADO':
+      return 'Cerrado';
+    case 'REABIERTO':
+      return 'Reabierto';
+  }
+}
+
+export function formatShortDateTime(iso?: string | null): string {
+  if (!iso) {
+    return '—';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${day}/${month} ${hours}:${minutes}`;
 }

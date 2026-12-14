@@ -4,6 +4,7 @@ import { AtencionComponent } from './pages/atencion/atencion.component';
 import { AuditComponent } from './pages/audit/audit.component';
 import { CajaComponent } from './pages/caja/caja.component';
 import { CierreCajaComponent } from './pages/cierre-caja/cierre-caja.component';
+import { CortesComponent } from './pages/cortes/cortes.component';
 import { LoginComponent } from './pages/login/login.component';
 import { OperadorBsComponent } from './pages/operador-bs/operador-bs.component';
 import { RentabilidadComponent } from './pages/rentabilidad/rentabilidad.component';
@@ -28,6 +29,11 @@ export const routes: Routes = [
   {
     path: 'cierre-caja',
     component: CierreCajaComponent,
+    canActivate: [roleGuard(['admin', 'operador_control'])],
+  },
+  {
+    path: 'cortes',
+    component: CortesComponent,
     canActivate: [roleGuard(['admin', 'operador_control'])],
   },
   {

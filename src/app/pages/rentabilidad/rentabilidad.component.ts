@@ -1,6 +1,8 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import {
+  Cutoff,
   DailyNetProfit,
   getOrderStatusLabel,
   OrderProfitability,
@@ -11,7 +13,7 @@ import { SupabaseService } from '../../services/supabase.service';
 @Component({
   selector: 'app-rentabilidad',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -22,14 +24,28 @@ import { SupabaseService } from '../../services/supabase.service';
           </p>
         </div>
 
-        <button
-          type="button"
-          (click)="loadProfitability()"
-          [disabled]="loading()"
-          class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
-        >
-          {{ loading() ? 'Calculando...' : 'Actualizar Reporte' }}
-        </button>
+        <div class="flex flex-wrap items-center gap-3">
+          <select
+            name="filterCutoff"
+            [ngModel]="selectedCutoffId()"
+            (ngModelChange)="selectedCutoffId.set($event)"
+            class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700 focus:ring-2 focus:ring-amber-500 outline-none"
+          >
+            <option value="">Todos los cortes</option>
+            @for (cutoff of cutoffs(); track cutoff.id) {
+              <option [value]="cutoff.id">{{ cutoff.name }}</option>
+            }
+          </select>
+
+          <button
+            type="button"
+            (click)="loadProfitability()"
+            [disabled]="loading()"
+            class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
+          >
+            {{ loading() ? 'Calculando...' : 'Actualizar Reporte' }}
+          </button>
+        </div>
       </div>
 
       @if (errorMessage()) {
@@ -138,7 +154,7 @@ import { SupabaseService } from '../../services/supabase.service';
 
         @if (loading()) {
           <div class="p-8 text-center text-slate-500 text-sm">Cargando detalle por orden...</div>
-        } @else if (orderProfit().length === 0) {
+        } @else if (filteredOrderProfit().length === 0) {
           <div class="p-8 text-center text-slate-500 text-sm">
             No existen órdenes evaluadas en rentabilidad todavía.
           </div>
@@ -161,7 +177,7 @@ import { SupabaseService } from '../../services/supabase.service';
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200">
-                @for (row of orderProfit(); track row.order_id) {
+                @for (row of filteredOrderProfit(); track row.order_id) {
                   <tr class="hover:bg-slate-50">
                     <td class="px-3 py-2.5 text-slate-600 whitespace-nowrap">{{ row.operation_date }}</td>
                     <td class="px-3 py-2.5 font-semibold text-slate-800 whitespace-nowrap">
@@ -209,8 +225,19 @@ export class RentabilidadComponent implements OnInit {
 
   readonly dailyProfit = signal<DailyNetProfit[]>([]);
   readonly orderProfit = signal<OrderProfitability[]>([]);
+  readonly cutoffs = signal<Cutoff[]>([]);
+  readonly selectedCutoffId = signal<string>('');
   readonly loading = signal(false);
   readonly errorMessage = signal('');
+
+  readonly filteredOrderProfit = computed(() => {
+    const cutoffId = this.selectedCutoffId();
+    const rows = this.orderProfit();
+    if (!cutoffId) {
+      return rows;
+    }
+    return rows.filter((row) => row.cutoff_id === cutoffId);
+  });
 
   readonly kpis = computed(() => {
     const rows = this.dailyProfit();
@@ -245,18 +272,21 @@ export class RentabilidadComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const [dailyRes, orderRes] = await Promise.all([
+    const [dailyRes, orderRes, cutoffsRes] = await Promise.all([
       this.supabase.getDailyNetProfit(),
       this.supabase.getOrderProfitability(),
+      this.supabase.getCutoffs(),
     ]);
 
     this.loading.set(false);
 
-    const firstError = dailyRes.error ?? orderRes.error;
+    const firstError = dailyRes.error ?? orderRes.error ?? cutoffsRes.error;
     if (firstError) {
       this.errorMessage.set(`Error cargando reportes de rentabilidad: ${firstError.message}`);
       return;
     }
+
+    this.cutoffs.set(cutoffsRes.data ?? []);
 
     this.dailyProfit.set(dailyRes.data ?? []);
     this.orderProfit.set(orderRes.data ?? []);

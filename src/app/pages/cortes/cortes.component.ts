@@ -1,0 +1,535 @@
+import { DecimalPipe } from '@angular/common';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import {
+  Cutoff,
+  formatShortDateTime,
+  getCutoffStatusLabel,
+  getOrderStatusLabel,
+  getTodayIsoDate,
+  RemittanceOrder,
+} from '../../models/accounting.models';
+import { SupabaseService } from '../../services/supabase.service';
+
+@Component({
+  selector: 'app-cortes',
+  standalone: true,
+  imports: [FormsModule, DecimalPipe],
+  template: `
+    <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 class="text-2xl font-bold text-slate-900">Cortes Contables</h1>
+          <p class="text-sm text-slate-500">
+            Crea cortes reales por rango de fechas, asigna órdenes pendientes y congela la foto del cierre.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          (click)="loadData()"
+          [disabled]="loading()"
+          class="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
+        >
+          {{ loading() ? 'Actualizando...' : 'Actualizar' }}
+        </button>
+      </div>
+
+      @if (errorMessage()) {
+        <div class="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+          {{ errorMessage() }}
+        </div>
+      }
+
+      @if (successMessage()) {
+        <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
+          {{ successMessage() }}
+        </div>
+      }
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Crear Nuevo Corte -->
+        <section class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm h-fit">
+          <h2 class="font-bold text-slate-800 text-lg mb-4">Nuevo Corte</h2>
+
+          <form (ngSubmit)="onCreateCutoff()" class="space-y-4">
+            <div>
+              <label for="cutoff-name" class="block text-xs font-medium text-slate-700 mb-1">
+                Nombre del Corte
+              </label>
+              <input
+                id="cutoff-name"
+                type="text"
+                name="cutoffName"
+                [ngModel]="newName()"
+                (ngModelChange)="newName.set($event)"
+                placeholder="Ej. Corte Quincenal Dic 1-14"
+                required
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+              />
+            </div>
+
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label for="cutoff-start" class="block text-xs font-medium text-slate-700 mb-1">
+                  Fecha Inicio
+                </label>
+                <input
+                  id="cutoff-start"
+                  type="date"
+                  name="cutoffStart"
+                  [ngModel]="newStartDate()"
+                  (ngModelChange)="newStartDate.set($event)"
+                  required
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label for="cutoff-end" class="block text-xs font-medium text-slate-700 mb-1">
+                  Fecha Fin
+                </label>
+                <input
+                  id="cutoff-end"
+                  type="date"
+                  name="cutoffEnd"
+                  [ngModel]="newEndDate()"
+                  (ngModelChange)="newEndDate.set($event)"
+                  required
+                  class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label for="cutoff-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                Notas (opcional)
+              </label>
+              <input
+                id="cutoff-notes"
+                type="text"
+                name="cutoffNotes"
+                [ngModel]="newNotes()"
+                (ngModelChange)="newNotes.set($event)"
+                placeholder="Observaciones del período"
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              [disabled]="submitting()"
+              class="w-full py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm disabled:opacity-50 transition"
+            >
+              {{ submitting() ? 'Creando...' : 'Crear Corte' }}
+            </button>
+          </form>
+        </section>
+
+        <!-- Lista de Cortes -->
+        <section class="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <h2 class="font-bold text-slate-800 text-lg">Cortes Registrados</h2>
+            <span class="text-xs text-slate-500">{{ cutoffs().length }} corte(s)</span>
+          </div>
+
+          @if (loading() && cutoffs().length === 0) {
+            <p class="text-sm text-slate-500 py-6 text-center">Cargando cortes...</p>
+          } @else if (cutoffs().length === 0) {
+            <p class="text-sm text-slate-500 py-6 text-center">
+              Aún no hay cortes registrados. Crea el primero desde el formulario.
+            </p>
+          } @else {
+            <div class="space-y-4">
+              @for (cutoff of cutoffs(); track cutoff.id) {
+                <div class="border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div class="flex items-center gap-2">
+                        <h3 class="font-semibold text-slate-900">{{ cutoff.name }}</h3>
+                        <span
+                          class="text-xs font-semibold px-2.5 py-0.5 rounded-full"
+                          [class.bg-emerald-100]="cutoff.status === 'ABIERTO'"
+                          [class.text-emerald-800]="cutoff.status === 'ABIERTO'"
+                          [class.bg-slate-200]="cutoff.status === 'CERRADO'"
+                          [class.text-slate-800]="cutoff.status === 'CERRADO'"
+                          [class.bg-amber-100]="cutoff.status === 'REABIERTO'"
+                          [class.text-amber-800]="cutoff.status === 'REABIERTO'"
+                        >
+                          {{ statusLabel(cutoff.status) }}
+                        </span>
+                      </div>
+                      <p class="text-xs text-slate-500 mt-0.5">
+                        Período: {{ cutoff.start_date }} al {{ cutoff.end_date }}
+                        @if (cutoff.notes) {
+                          · {{ cutoff.notes }}
+                        }
+                      </p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                      @if (cutoff.status === 'ABIERTO' || cutoff.status === 'REABIERTO') {
+                        <button
+                          type="button"
+                          (click)="onCloseCutoff(cutoff)"
+                          [disabled]="submitting()"
+                          class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold disabled:opacity-50 transition"
+                        >
+                          Cerrar Corte
+                        </button>
+                      } @else {
+                        <button
+                          type="button"
+                          (click)="onReopenCutoff(cutoff)"
+                          [disabled]="submitting()"
+                          class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50 transition"
+                        >
+                          Reabrir Corte
+                        </button>
+                      }
+                    </div>
+                  </div>
+
+                  @if (cutoff.status === 'CERRADO') {
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-100 text-xs">
+                      <div class="bg-slate-50 rounded-lg p-2">
+                        <p class="text-slate-500">Órdenes</p>
+                        <p class="font-bold text-slate-800">{{ cutoff.snapshot_orders_count ?? 0 }}</p>
+                      </div>
+                      <div class="bg-slate-50 rounded-lg p-2">
+                        <p class="text-slate-500">Volumen</p>
+                        <p class="font-bold text-slate-800">
+                          {{ cutoff.snapshot_volume_usdt ?? 0 | number: '1.2-2' }} USDT
+                        </p>
+                      </div>
+                      <div class="bg-slate-50 rounded-lg p-2">
+                        <p class="text-slate-500">Utilidad Bruta</p>
+                        <p class="font-bold text-slate-800">
+                          {{ cutoff.snapshot_gross_profit_usdt ?? 0 | number: '1.2-2' }} USDT
+                        </p>
+                      </div>
+                      <div class="bg-slate-50 rounded-lg p-2">
+                        <p class="text-slate-500">Gastos Bancarios</p>
+                        <p class="font-bold text-red-600">
+                          {{ cutoff.snapshot_bank_fees_usdt ?? 0 | number: '1.2-2' }} USDT
+                        </p>
+                      </div>
+                      <div class="bg-emerald-50 rounded-lg p-2">
+                        <p class="text-emerald-700">Utilidad Neta</p>
+                        <p class="font-bold text-emerald-700">
+                          {{ cutoff.snapshot_net_profit_usdt ?? 0 | number: '1.2-2' }} USDT
+                        </p>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </section>
+      </div>
+
+      <!-- Bandeja de Órdenes Pendientes de Asignar -->
+      <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 class="font-bold text-slate-800 text-lg">Órdenes Pendientes de Asignar a Corte</h2>
+            <p class="text-xs text-slate-500">
+              Selecciona una o más órdenes y asígnalas a un corte abierto o reabierto.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              name="targetCutoff"
+              [ngModel]="selectedCutoffId()"
+              (ngModelChange)="selectedCutoffId.set($event)"
+              class="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+            >
+              <option value="">Seleccionar corte destino...</option>
+              @for (cutoff of assignableCutoffs(); track cutoff.id) {
+                <option [value]="cutoff.id">
+                  {{ cutoff.name }} ({{ statusLabel(cutoff.status) }})
+                </option>
+              }
+            </select>
+
+            <input
+              type="text"
+              name="assignNotes"
+              [ngModel]="assignNotes()"
+              (ngModelChange)="assignNotes.set($event)"
+              placeholder="Nota opcional"
+              class="px-3 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-amber-500 outline-none"
+            />
+
+            <button
+              type="button"
+              (click)="onAssignOrders()"
+              [disabled]="submitting() || selectedCount() === 0 || !selectedCutoffId()"
+              class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-50 transition"
+            >
+              Asignar al Corte ({{ selectedCount() }})
+            </button>
+          </div>
+        </div>
+
+        @if (pendingOrders().length === 0) {
+          <p class="p-6 text-center text-sm text-slate-500">
+            No hay órdenes pendientes de asignar a corte.
+          </p>
+        } @else {
+          <div class="overflow-x-auto">
+            <table class="min-w-full text-sm text-left">
+              <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-3">
+                    <input
+                      type="checkbox"
+                      [checked]="allSelected()"
+                      (change)="toggleAll($event)"
+                      aria-label="Seleccionar todas las órdenes"
+                    />
+                  </th>
+                  <th class="px-4 py-3">Comprobante</th>
+                  <th class="px-4 py-3">Proceso</th>
+                  <th class="px-4 py-3">Ingresado el</th>
+                  <th class="px-4 py-3">Ruta</th>
+                  <th class="px-4 py-3 text-right">Recibido</th>
+                  <th class="px-4 py-3 text-right">Entregar</th>
+                  <th class="px-4 py-3">Estado</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (order of pendingOrders(); track order.id) {
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        [checked]="isSelected(order.id)"
+                        (change)="toggleOrder(order.id)"
+                        aria-label="Seleccionar orden"
+                      />
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-700">
+                      {{ order.voucher_date || order.operation_date }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-600">
+                      {{ order.processed_date || order.operation_date }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-500 text-xs">
+                      {{ formatShortDate(order.entered_at || order.created_at) }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap font-medium text-slate-800">
+                      {{ order.origin_account }} → {{ order.destination_account }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-right text-slate-700">
+                      {{ order.amount_received_origin | number: '1.2-2' }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-right font-semibold text-slate-900">
+                      {{ order.amount_to_deliver_dest | number: '1.2-2' }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap">
+                      <span class="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+                        {{ orderStatusLabel(order.status) }}
+                      </span>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+    </div>
+  `,
+})
+export class CortesComponent implements OnInit {
+  private supabase = inject(SupabaseService);
+
+  readonly cutoffs = signal<Cutoff[]>([]);
+  readonly pendingOrders = signal<RemittanceOrder[]>([]);
+  readonly selectedOrderIds = signal<Set<string>>(new Set());
+  readonly selectedCutoffId = signal<string>('');
+  readonly assignNotes = signal<string>('');
+
+  readonly newName = signal<string>('');
+  readonly newStartDate = signal<string>(getTodayIsoDate());
+  readonly newEndDate = signal<string>(getTodayIsoDate());
+  readonly newNotes = signal<string>('');
+
+  readonly loading = signal<boolean>(false);
+  readonly submitting = signal<boolean>(false);
+  readonly errorMessage = signal<string | null>(null);
+  readonly successMessage = signal<string | null>(null);
+
+  readonly assignableCutoffs = computed(() =>
+    this.cutoffs().filter((c) => c.status === 'ABIERTO' || c.status === 'REABIERTO')
+  );
+
+  readonly selectedCount = computed(() => this.selectedOrderIds().size);
+
+  readonly allSelected = computed(() => {
+    const orders = this.pendingOrders();
+    return orders.length > 0 && orders.every((o) => this.selectedOrderIds().has(o.id));
+  });
+
+  async ngOnInit(): Promise<void> {
+    await this.loadData();
+  }
+
+  async loadData(): Promise<void> {
+    this.loading.set(true);
+    this.errorMessage.set(null);
+
+    const [cutoffsRes, ordersRes] = await Promise.all([
+      this.supabase.getCutoffs(),
+      this.supabase.getOrders({ onlyUnassigned: true, limit: 200 }),
+    ]);
+
+    if (cutoffsRes.error) {
+      this.errorMessage.set(cutoffsRes.error.message);
+    } else {
+      this.cutoffs.set(cutoffsRes.data ?? []);
+    }
+
+    if (ordersRes.error) {
+      this.errorMessage.set(ordersRes.error.message);
+    } else {
+      this.pendingOrders.set(ordersRes.data ?? []);
+    }
+
+    this.loading.set(false);
+  }
+
+  async onCreateCutoff(): Promise<void> {
+    const name = this.newName().trim();
+    if (!name) {
+      this.errorMessage.set('Ingresa un nombre para el corte.');
+      return;
+    }
+
+    this.submitting.set(true);
+    this.errorMessage.set(null);
+    this.successMessage.set(null);
+
+    const { error } = await this.supabase.createCutoff({
+      name,
+      start_date: this.newStartDate(),
+      end_date: this.newEndDate(),
+      notes: this.newNotes().trim() || null,
+    });
+
+    if (error) {
+      this.errorMessage.set(error.message);
+      this.submitting.set(false);
+      return;
+    }
+
+    this.newName.set('');
+    this.newNotes.set('');
+    this.successMessage.set('Corte creado correctamente.');
+    this.submitting.set(false);
+    await this.loadData();
+  }
+
+  isSelected(orderId: string): boolean {
+    return this.selectedOrderIds().has(orderId);
+  }
+
+  toggleOrder(orderId: string): void {
+    const next = new Set(this.selectedOrderIds());
+    if (next.has(orderId)) {
+      next.delete(orderId);
+    } else {
+      next.add(orderId);
+    }
+    this.selectedOrderIds.set(next);
+  }
+
+  toggleAll(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    if (checked) {
+      this.selectedOrderIds.set(new Set(this.pendingOrders().map((o) => o.id)));
+    } else {
+      this.selectedOrderIds.set(new Set());
+    }
+  }
+
+  async onAssignOrders(): Promise<void> {
+    const cutoffId = this.selectedCutoffId();
+    const orderIds = Array.from(this.selectedOrderIds());
+    if (!cutoffId || orderIds.length === 0) {
+      return;
+    }
+
+    this.submitting.set(true);
+    this.errorMessage.set(null);
+    this.successMessage.set(null);
+
+    const { data, error } = await this.supabase.assignToCutoff(
+      cutoffId,
+      orderIds,
+      this.assignNotes().trim() || null
+    );
+
+    if (error) {
+      this.errorMessage.set(error.message);
+      this.submitting.set(false);
+      return;
+    }
+
+    this.selectedOrderIds.set(new Set());
+    this.assignNotes.set('');
+    this.successMessage.set(`Se asignaron ${data ?? orderIds.length} orden(es) al corte.`);
+    this.submitting.set(false);
+    await this.loadData();
+  }
+
+  async onCloseCutoff(cutoff: Cutoff): Promise<void> {
+    this.submitting.set(true);
+    this.errorMessage.set(null);
+    this.successMessage.set(null);
+
+    const { error } = await this.supabase.closeCutoff(cutoff.id);
+    if (error) {
+      this.errorMessage.set(error.message);
+      this.submitting.set(false);
+      return;
+    }
+
+    this.successMessage.set(`Corte "${cutoff.name}" cerrado. Se congelaron los totales.`);
+    this.submitting.set(false);
+    await this.loadData();
+  }
+
+  async onReopenCutoff(cutoff: Cutoff): Promise<void> {
+    const reason = window.prompt('Motivo de reapertura (opcional):') ?? undefined;
+    this.submitting.set(true);
+    this.errorMessage.set(null);
+    this.successMessage.set(null);
+
+    const { error } = await this.supabase.reopenCutoff(cutoff.id, reason?.trim() || null);
+    if (error) {
+      this.errorMessage.set(error.message);
+      this.submitting.set(false);
+      return;
+    }
+
+    this.successMessage.set(`Corte "${cutoff.name}" reabierto para ajustes.`);
+    this.submitting.set(false);
+    await this.loadData();
+  }
+
+  statusLabel(status: Cutoff['status']): string {
+    return getCutoffStatusLabel(status);
+  }
+
+  orderStatusLabel(status: RemittanceOrder['status']): string {
+    return getOrderStatusLabel(status);
+  }
+
+  formatShortDate(iso?: string | null): string {
+    return formatShortDateTime(iso);
+  }
+}

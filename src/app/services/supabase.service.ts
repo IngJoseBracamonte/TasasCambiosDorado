@@ -7,9 +7,11 @@ import {
   CashCategory,
   CashLedgerEntry,
   CreateCashEntryDto,
+  CreateCutoffDto,
   CreateDailyCashClosingDto,
   CreateOwnerAccountDto,
   CreateRemittanceOrderDto,
+  Cutoff,
   DailyCashClosingRecord,
   DailyCashClosingRow,
   DailyNetProfit,
@@ -35,6 +37,7 @@ export interface OrdersFilter {
   destinationAccount?: string;
   excludeDestinationAccount?: string;
   statuses?: OrderStatus[];
+  onlyUnassigned?: boolean;
   limit?: number;
 }
 
@@ -158,7 +161,7 @@ export class SupabaseService {
     let query = this.supabase
       .from('remittance_orders')
       .select(
-        'id, operation_date, cutoff_period, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -176,6 +179,10 @@ export class SupabaseService {
       query = query.in('status', filters.statuses);
     }
 
+    if (filters.onlyUnassigned) {
+      query = query.is('cutoff_id', null);
+    }
+
     const { data, error } = await query;
     return { data: (data as RemittanceOrder[] | null) ?? null, error };
   }
@@ -186,6 +193,7 @@ export class SupabaseService {
       .insert({
         operation_date: dto.operation_date,
         cutoff_period: dto.cutoff_period,
+        voucher_date: dto.voucher_date ?? dto.operation_date,
         origin_account: dto.origin_account,
         destination_account: dto.destination_account,
         bot_quote_mode: dto.bot_quote_mode,
@@ -195,7 +203,7 @@ export class SupabaseService {
         notes: dto.notes ?? null,
       })
       .select(
-        'id, operation_date, cutoff_period, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
       )
       .single();
 
@@ -206,7 +214,7 @@ export class SupabaseService {
     let query = this.supabase
       .from('cash_ledger')
       .select(
-        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -248,7 +256,7 @@ export class SupabaseService {
         notes: dto.notes ?? null,
       })
       .select(
-        'id, operation_date, cutoff_period, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
       )
       .single();
 
@@ -388,7 +396,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('v_order_profitability')
       .select(
-        'order_id, operation_date, cutoff_period, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at'
+        'order_id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -401,12 +409,73 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('v_daily_net_profit')
       .select(
-        'operation_date, cutoff_period, orders_count, volume_usdt, gross_profit_usdt, total_bank_fees_usdt, net_profit_usdt, net_margin_pct'
+        'operation_date, cutoff_period, processed_date, orders_count, volume_usdt, gross_profit_usdt, total_bank_fees_usdt, net_profit_usdt, net_margin_pct'
       )
       .order('operation_date', { ascending: false })
       .limit(100);
 
     return { data: (data as DailyNetProfit[] | null) ?? null, error };
+  }
+
+  async getCutoffs(): Promise<QueryResult<Cutoff[]>> {
+    const { data, error } = await this.supabase
+      .from('cutoffs')
+      .select(
+        'id, name, start_date, end_date, status, closed_by, closed_at, reopened_by, reopened_at, notes, snapshot_orders_count, snapshot_volume_usdt, snapshot_gross_profit_usdt, snapshot_bank_fees_usdt, snapshot_net_profit_usdt, created_by, created_at'
+      )
+      .order('start_date', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    return { data: (data as Cutoff[] | null) ?? null, error };
+  }
+
+  async createCutoff(dto: CreateCutoffDto): Promise<QueryResult<Cutoff>> {
+    const { data, error } = await this.supabase
+      .from('cutoffs')
+      .insert({
+        name: dto.name,
+        start_date: dto.start_date,
+        end_date: dto.end_date,
+        notes: dto.notes ?? null,
+      })
+      .select(
+        'id, name, start_date, end_date, status, closed_by, closed_at, reopened_by, reopened_at, notes, snapshot_orders_count, snapshot_volume_usdt, snapshot_gross_profit_usdt, snapshot_bank_fees_usdt, snapshot_net_profit_usdt, created_by, created_at'
+      )
+      .single();
+
+    return { data: (data as Cutoff | null) ?? null, error };
+  }
+
+  async assignToCutoff(
+    cutoffId: string,
+    orderIds: string[],
+    notes?: string | null
+  ): Promise<QueryResult<number>> {
+    const { data, error } = await this.supabase.rpc('assign_to_cutoff', {
+      p_cutoff_id: cutoffId,
+      p_order_ids: orderIds,
+      p_notes: notes ?? null,
+    });
+
+    return { data: (data as number | null) ?? null, error };
+  }
+
+  async closeCutoff(cutoffId: string, notes?: string | null): Promise<QueryResult<Cutoff>> {
+    const { data, error } = await this.supabase.rpc('close_cutoff', {
+      p_cutoff_id: cutoffId,
+      p_notes: notes ?? null,
+    });
+
+    return { data: (data as Cutoff | null) ?? null, error };
+  }
+
+  async reopenCutoff(cutoffId: string, notes?: string | null): Promise<QueryResult<Cutoff>> {
+    const { data, error } = await this.supabase.rpc('reopen_cutoff', {
+      p_cutoff_id: cutoffId,
+      p_notes: notes ?? null,
+    });
+
+    return { data: (data as Cutoff | null) ?? null, error };
   }
 
   async getAuditLogs(limit = 100): Promise<QueryResult<AuditLog[]>> {

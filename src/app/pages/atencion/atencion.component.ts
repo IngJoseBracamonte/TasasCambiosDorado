@@ -5,6 +5,7 @@ import {
   BinanceAccount,
   BotQuoteMode,
   calculatePreviewDeliveryAmount,
+  formatShortDateTime,
   getBotQuoteModeLabel,
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
@@ -55,7 +56,7 @@ import { SupabaseService } from '../../services/supabase.service';
         <form (ngSubmit)="submitOrder()" class="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label for="att-date" class="block text-sm font-medium text-slate-700 mb-1">
-              Fecha Operación
+              Fecha del Comprobante
             </label>
             <input
               id="att-date"
@@ -69,17 +70,15 @@ import { SupabaseService } from '../../services/supabase.service';
           </div>
 
           <div>
-            <label for="att-cutoff" class="block text-sm font-medium text-slate-700 mb-1">
-              Fecha de Corte
+            <label for="att-process-date" class="block text-sm font-medium text-slate-700 mb-1">
+              Fecha de Proceso
             </label>
             <input
-              id="att-cutoff"
+              id="att-process-date"
               type="date"
-              [ngModel]="cutoffPeriod()"
-              (ngModelChange)="cutoffPeriod.set($event)"
-              name="cutoffPeriod"
-              required
-              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              [value]="todayProcessDate"
+              readonly
+              class="w-full rounded-lg border border-slate-200 bg-slate-100 text-slate-600 px-3 py-2 text-sm cursor-not-allowed"
             />
           </div>
 
@@ -252,8 +251,9 @@ import { SupabaseService } from '../../services/supabase.service';
             <table class="w-full text-sm text-left">
               <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
                 <tr>
-                  <th class="px-4 py-3">Fecha</th>
-                  <th class="px-4 py-3">Corte</th>
+                  <th class="px-4 py-3">Comprobante</th>
+                  <th class="px-4 py-3">Proceso</th>
+                  <th class="px-4 py-3">Ingresado el</th>
                   <th class="px-4 py-3">Par</th>
                   <th class="px-4 py-3">Modo Bot</th>
                   <th class="px-4 py-3 text-right">Recibido</th>
@@ -265,8 +265,9 @@ import { SupabaseService } from '../../services/supabase.service';
               <tbody class="divide-y divide-slate-200">
                 @for (order of orders(); track order.id) {
                   <tr class="hover:bg-slate-50">
-                    <td class="px-4 py-3 whitespace-nowrap text-slate-600">{{ order.operation_date }}</td>
-                    <td class="px-4 py-3 whitespace-nowrap text-slate-500">{{ order.cutoff_period }}</td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-600">{{ order.voucher_date || order.operation_date }}</td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-600">{{ order.processed_date || order.operation_date }}</td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-500 text-xs">{{ formatShortDate(order.entered_at || order.created_at) }}</td>
                     <td class="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">
                       {{ order.origin_account }} → {{ order.destination_account }}
                     </td>
@@ -310,6 +311,8 @@ export class AtencionComponent implements OnInit {
 
   readonly getBotQuoteModeLabel = getBotQuoteModeLabel;
   readonly getOrderStatusLabel = getOrderStatusLabel;
+  readonly formatShortDate = formatShortDateTime;
+  readonly todayProcessDate = getTodayIsoDate();
 
   readonly accounts = signal<BinanceAccount[]>([]);
   readonly orders = signal<RemittanceOrder[]>([]);
@@ -427,6 +430,7 @@ export class AtencionComponent implements OnInit {
 
     const { data, error } = await this.supabase.createOrder({
       operation_date: this.operationDate(),
+      voucher_date: this.operationDate(),
       cutoff_period: this.cutoffPeriod(),
       origin_account: this.originAccount(),
       destination_account: this.destinationAccount(),

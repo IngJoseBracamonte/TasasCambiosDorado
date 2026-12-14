@@ -9,6 +9,7 @@ import {
   CashEntryType,
   CashLedgerEntry,
   DailyRate,
+  formatShortDateTime,
   getCashCategoryLabel,
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
@@ -770,7 +771,9 @@ interface NonVesOrderQueueItem {
                   <table class="w-full text-sm text-left">
                     <thead class="bg-slate-50 text-slate-500 text-xs border-b border-slate-200">
                       <tr>
-                        <th class="px-4 py-2.5">Fecha</th>
+                        <th class="px-4 py-2.5">Comprobante</th>
+                        <th class="px-4 py-2.5">Proceso</th>
+                        <th class="px-4 py-2.5">Ingresado el</th>
                         <th class="px-4 py-2.5">Tipo</th>
                         <th class="px-4 py-2.5 text-right">Monto</th>
                         <th class="px-4 py-2.5">Ticker</th>
@@ -782,7 +785,9 @@ interface NonVesOrderQueueItem {
                     <tbody class="divide-y divide-slate-100">
                       @for (row of group.entries; track row.id) {
                         <tr class="hover:bg-slate-50">
-                          <td class="px-4 py-2.5 text-slate-500 whitespace-nowrap">{{ row.operation_date }}</td>
+                          <td class="px-4 py-2.5 text-slate-600 whitespace-nowrap">{{ row.voucher_date || row.operation_date }}</td>
+                          <td class="px-4 py-2.5 text-slate-600 whitespace-nowrap">{{ row.processed_date || row.operation_date }}</td>
+                          <td class="px-4 py-2.5 text-slate-500 text-xs whitespace-nowrap">{{ formatShortDate(row.entered_at || row.created_at) }}</td>
                           <td class="px-4 py-2.5">
                             <span
                               class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold"
@@ -839,6 +844,7 @@ export class CajaComponent implements OnInit {
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
   readonly getCashCategoryLabel = getCashCategoryLabel;
+  readonly formatShortDate = formatShortDateTime;
 
   readonly activeTab = signal<ControlTab>('entry');
   readonly accounts = signal<BinanceAccount[]>([]);
