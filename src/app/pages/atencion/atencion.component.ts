@@ -240,7 +240,7 @@ import { SupabaseService } from '../../services/supabase.service';
               <div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex-1">
                 <span class="font-semibold">
                   Vista previa referencial ({{ operationRuleLabel() }}):
-                  {{ preview | number: '1.2-4' }} {{ destinationAccount() }}
+                  {{ preview | number: '1.2-2' }} {{ destinationAccount() }}
                 </span>
               </div>
             }
@@ -297,10 +297,10 @@ import { SupabaseService } from '../../services/supabase.service';
                       {{ getBotQuoteModeLabel(order.bot_quote_mode) }} ({{ order.bot_quote_value | number: '1.2-4' }})
                     </td>
                     <td class="px-4 py-3 text-right font-mono">
-                      {{ order.amount_received_origin | number: '1.2-4' }} {{ order.origin_account }}
+                      {{ order.amount_received_origin | number: '1.2-2' }} {{ order.origin_account }}
                     </td>
                     <td class="px-4 py-3 text-right font-mono font-semibold text-slate-800">
-                      {{ order.amount_to_deliver_dest | number: '1.2-4' }} {{ order.destination_account }}
+                      {{ order.amount_to_deliver_dest | number: '1.2-2' }} {{ order.destination_account }}
                     </td>
                     <td class="px-4 py-3">
                       <span
