@@ -12,6 +12,7 @@ import {
   OwnerAccountBalance,
   UnassignedAccountSummary,
 } from '../../models/accounting.models';
+import { ExcelExportService } from '../../services/excel-export.service';
 import { SupabaseService } from '../../services/supabase.service';
 
 @Component({
@@ -28,14 +29,25 @@ import { SupabaseService } from '../../services/supabase.service';
           </p>
         </div>
 
-        <button
-          type="button"
-          (click)="loadAll()"
-          [disabled]="loading()"
-          class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
-        >
-          {{ loading() ? 'Actualizando...' : 'Actualizar Datos' }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            (click)="exportClosingExcel()"
+            [disabled]="loading()"
+            class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition disabled:opacity-50"
+          >
+            Exportar Cierre a Excel
+          </button>
+
+          <button
+            type="button"
+            (click)="loadAll()"
+            [disabled]="loading()"
+            class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
+          >
+            {{ loading() ? 'Actualizando...' : 'Actualizar Datos' }}
+          </button>
+        </div>
       </div>
 
       @if (errorMessage()) {
@@ -626,6 +638,7 @@ import { SupabaseService } from '../../services/supabase.service';
 })
 export class CierreCajaComponent implements OnInit {
   private supabase = inject(SupabaseService);
+  private excelExport = inject(ExcelExportService);
   private router = inject(Router);
 
   readonly currencies = signal<BinanceAccount[]>([]);
@@ -691,6 +704,51 @@ export class CierreCajaComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await this.loadAll();
+  }
+
+  exportClosingExcel(): void {
+    const saldosPorDueno = this.accountBalances().map((b) => ({
+      Cuenta: b.account_name,
+      Dueño: b.owner_name,
+      Moneda: b.account_code,
+      'Balance Actual': b.current_balance,
+      Movimientos: b.total_movements,
+    }));
+
+    const sinDuenoJefe = this.unassignedSummary().map((u) => ({
+      Moneda: u.account_code,
+      Ingresos: u.total_ingresos,
+      Egresos: u.total_egresos,
+      'Salidas del Jefe': u.total_salidas_jefe,
+      'Balance Neto': u.net_balance,
+      Movimientos: u.total_movements,
+    }));
+
+    const resumenDiario = this.dailySummary().map((d) => ({
+      Moneda: d.account_code,
+      Ingresos: d.total_ingresos,
+      Egresos: d.total_egresos,
+      'Gastos Bancarios': d.total_gastos_bancarios,
+      'Balance Neto del día': d.net_balance,
+    }));
+
+    const arqueosGuardados = this.closingHistory().map((c) => ({
+      Fecha: c.closing_date,
+      Moneda: c.account_code,
+      Esperado: c.expected_balance,
+      'Físico Contado': c.physical_count,
+      Diferencia: c.difference,
+      Notas: c.notes ?? '',
+    }));
+
+    this.excelExport.exportToExcel(`cierre-caja-${this.selectedSummaryDate()}.xlsx`, [
+      { sheetName: 'Saldos por Dueño', rows: saldosPorDueno },
+      { sheetName: 'Sin Dueño - Jefe', rows: sinDuenoJefe },
+      { sheetName: 'Resumen Diario', rows: resumenDiario },
+      { sheetName: 'Arqueos Guardados', rows: arqueosGuardados },
+    ]);
+
+    this.successMessage.set('Archivo Excel de cierre descargado correctamente.');
   }
 
   async loadAll(): Promise<void> {

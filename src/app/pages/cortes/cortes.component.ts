@@ -9,6 +9,7 @@ import {
   getTodayIsoDate,
   RemittanceOrder,
 } from '../../models/accounting.models';
+import { ExcelExportService } from '../../services/excel-export.service';
 import { SupabaseService } from '../../services/supabase.service';
 
 @Component({
@@ -25,14 +26,25 @@ import { SupabaseService } from '../../services/supabase.service';
           </p>
         </div>
 
-        <button
-          type="button"
-          (click)="loadData()"
-          [disabled]="loading()"
-          class="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
-        >
-          {{ loading() ? 'Actualizando...' : 'Actualizar' }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            (click)="exportCutoffsExcel()"
+            [disabled]="loading() || cutoffs().length === 0"
+            class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium disabled:opacity-50 transition"
+          >
+            Exportar Cortes a Excel
+          </button>
+
+          <button
+            type="button"
+            (click)="loadData()"
+            [disabled]="loading()"
+            class="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
+          >
+            {{ loading() ? 'Actualizando...' : 'Actualizar' }}
+          </button>
+        </div>
       </div>
 
       @if (errorMessage()) {
@@ -346,6 +358,7 @@ import { SupabaseService } from '../../services/supabase.service';
 })
 export class CortesComponent implements OnInit {
   private supabase = inject(SupabaseService);
+  private excelExport = inject(ExcelExportService);
 
   readonly cutoffs = signal<Cutoff[]>([]);
   readonly pendingOrders = signal<RemittanceOrder[]>([]);
@@ -376,6 +389,33 @@ export class CortesComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await this.loadData();
+  }
+
+  exportCutoffsExcel(): void {
+    const list = this.cutoffs();
+    if (list.length === 0) {
+      this.errorMessage.set('No hay cortes disponibles para exportar.');
+      return;
+    }
+
+    const rows = list.map((c) => ({
+      Nombre: c.name,
+      'Rango de fechas': `${c.start_date} a ${c.end_date}`,
+      Estado: getCutoffStatusLabel(c.status),
+      Órdenes: c.total_orders,
+      'Volumen USDT': c.total_volume_usdt,
+      'Ganancia Bruta': c.total_gross_profit_usdt,
+      'Gastos Bancarios': c.total_bank_expenses_usdt,
+      'Utilidad Neta': c.net_profit_usdt,
+      'Cerrado el': c.closed_at ? formatShortDateTime(c.closed_at) : 'Abierto',
+      Notas: c.notes ?? '',
+    }));
+
+    this.excelExport.exportToExcel(`cortes-contables-${getTodayIsoDate()}.xlsx`, [
+      { sheetName: 'Cortes Contables', rows },
+    ]);
+
+    this.successMessage.set('Archivo Excel de cortes descargado correctamente.');
   }
 
   async loadData(): Promise<void> {

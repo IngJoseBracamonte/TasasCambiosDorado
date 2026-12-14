@@ -21,6 +21,7 @@ import {
   RemittanceOrder,
   roundToDecimals,
 } from '../../models/accounting.models';
+import { ExcelExportService } from '../../services/excel-export.service';
 import { SupabaseService } from '../../services/supabase.service';
 
 type ControlTab = 'entry' | 'p2p' | 'payout' | 'transfer' | 'rates';
@@ -49,14 +50,34 @@ interface NonVesOrderQueueItem {
           <h1 class="text-2xl font-bold text-slate-800">💸 Caja & Operador Control</h1>
         </div>
 
-        <button
-          type="button"
-          (click)="loadAll()"
-          [disabled]="loading()"
-          class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
-        >
-          {{ loading() ? 'Actualizando...' : 'Actualizar Caja' }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            (click)="exportLedgerExcel()"
+            [disabled]="loading() || filteredLedger().length === 0"
+            class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition disabled:opacity-50"
+          >
+            Exportar Movimientos a Excel
+          </button>
+
+          <button
+            type="button"
+            (click)="exportCountriesToBsExcel()"
+            [disabled]="loading() || exportingOrders()"
+            class="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium transition disabled:opacity-50"
+          >
+            {{ exportingOrders() ? 'Exportando...' : 'Exportar Países → Bs (Excel)' }}
+          </button>
+
+          <button
+            type="button"
+            (click)="loadAll()"
+            [disabled]="loading()"
+            class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
+          >
+            {{ loading() ? 'Actualizando...' : 'Actualizar Caja' }}
+          </button>
+        </div>
       </div>
 
       @if (errorMessage()) {
@@ -1047,6 +1068,7 @@ interface NonVesOrderQueueItem {
 })
 export class CajaComponent implements OnInit {
   private supabase = inject(SupabaseService);
+  private excelExport = inject(ExcelExportService);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
@@ -1067,6 +1089,7 @@ export class CajaComponent implements OnInit {
 
   readonly loading = signal(false);
   readonly saving = signal(false);
+  readonly exportingOrders = signal(false);
   readonly errorMessage = signal('');
   readonly successMessage = signal('');
 
@@ -1377,6 +1400,72 @@ export class CajaComponent implements OnInit {
     this.intlBankFeeAccount.set(item.order.destination_account);
     this.intlBankFeeNotes.set('');
     this.intlPayoutNotes.set('');
+  }
+
+  exportLedgerExcel(): void {
+    const entries = this.filteredLedger();
+    if (entries.length === 0) {
+      this.errorMessage.set('No hay movimientos filtrados para exportar.');
+      return;
+    }
+
+    const ownerMap = new Map(this.ownerAccounts().map((a) => [a.id, `${a.owner_name} - ${a.account_name}`]));
+
+    const rows = entries.map((e) => ({
+      'Fecha Comprobante': e.receipt_date ?? e.entry_date,
+      'Fecha Proceso': e.entry_date,
+      'Ingresado el': formatShortDateTime(e.created_at),
+      'Cuenta / Dueño': e.owner_account_id ? (ownerMap.get(e.owner_account_id) ?? 'Cuenta asignada') : 'Sin Dueño (Jefe)',
+      Moneda: e.account_code,
+      Tipo: getCashEntryTypeLabel(e.entry_type),
+      Categoría: getCashCategoryLabel(e.category),
+      Monto: e.amount,
+      'Equivalente USDT': e.usdt_equivalent ?? '',
+      'Detalle / Notas': e.notes ?? '',
+    }));
+
+    this.excelExport.exportToExcel(`movimientos-caja-${getTodayIsoDate()}.xlsx`, [
+      { sheetName: 'Movimientos Caja', rows },
+    ]);
+
+    this.successMessage.set('Archivo Excel de movimientos descargado correctamente.');
+  }
+
+  async exportCountriesToBsExcel(): Promise<void> {
+    this.exportingOrders.set(true);
+    this.errorMessage.set('');
+
+    const { data, error } = await this.supabase.getOrders({ limit: 500 });
+    this.exportingOrders.set(false);
+
+    if (error) {
+      this.errorMessage.set(`Error al consultar órdenes para Excel: ${error.message}`);
+      return;
+    }
+
+    const orders = data ?? [];
+    if (orders.length === 0) {
+      this.errorMessage.set('No hay órdenes entre países y Bs para exportar.');
+      return;
+    }
+
+    const rows = orders.map((o) => ({
+      'Fecha Comprobante': o.receipt_date ?? o.order_date,
+      'Fecha Proceso': o.order_date,
+      'País / Moneda Origen': o.origin_country ?? o.origin_account,
+      'Cuenta de Entrada': o.origin_account,
+      'Monto Recibido': o.amount_origin,
+      'Moneda Destino': o.destination_account,
+      'Monto a Entregar (Bs / Destino)': o.amount_to_deliver_dest ?? o.amount_ves ?? '',
+      Estado: getOrderStatusLabel(o.status),
+      'Referencia / Notas': o.notes ?? o.client_reference ?? '',
+    }));
+
+    this.excelExport.exportToExcel(`paises-a-bs-${getTodayIsoDate()}.xlsx`, [
+      { sheetName: 'Países a Bs', rows },
+    ]);
+
+    this.successMessage.set('Archivo Excel de órdenes Países → Bs descargado correctamente.');
   }
 
   async loadAll(): Promise<void> {
