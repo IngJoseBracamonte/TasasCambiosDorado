@@ -13,6 +13,7 @@ const TABLE_LABELS: Record<string, string> = {
   daily_rates: 'Tasa del Día',
   rate_board_configs: 'Tablero de Tasas',
   rate_board_barinas: 'Tasas Barinas',
+  rate_board_snapshots: 'Historial de Tasas',
   profiles: 'Usuario / Perfil',
 };
 
@@ -27,6 +28,12 @@ const FIELD_LABELS: Array<{ key: string; label: string }> = [
   { key: 'amount_received_origin', label: 'Monto Recibido' },
   { key: 'amount_to_deliver_dest', label: 'Monto a Entregar' },
   { key: 'manual_usdt_rate', label: 'Tasa Base' },
+  { key: 'bs_rate', label: 'Tasa Bs' },
+  { key: 'rate_date', label: 'Fecha Tasa' },
+  { key: 'country_label', label: 'País' },
+  { key: 'tier_label', label: 'Tramo Barinas' },
+  { key: 'margin_pct', label: 'Porcentaje' },
+  { key: 'actual_rate', label: 'Tasa Actual' },
   { key: 'account_code', label: 'Cuenta' },
   { key: 'status', label: 'Estado' },
   { key: 'category', label: 'Categoría' },

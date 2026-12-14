@@ -350,6 +350,52 @@ interface ComputedBarinasRow {
           </form>
         </div>
       }
+
+      <!-- Historial de Tasas Guardadas (Auditoría) -->
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 class="text-base font-bold text-slate-800">Historial de Tasas Guardadas (Auditoría)</h2>
+            <p class="text-xs text-slate-500">
+              Cada guardado registra una foto inmutable en la base de datos y queda trazado en la bitácora de Auditoría.
+            </p>
+          </div>
+          <span class="text-xs font-medium text-slate-500">{{ snapshots().length }} registros</span>
+        </div>
+
+        @if (snapshots().length === 0) {
+          <div class="p-6 text-center text-sm text-slate-500">
+            Aún no hay guardados registrados en el historial. Presiona "Guardar Tasas del Día" para crear el primero.
+          </div>
+        } @else {
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-slate-600 text-xs border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-2.5">Fecha Tasa</th>
+                  <th class="px-4 py-2.5">Guardado el</th>
+                  <th class="px-4 py-2.5 text-right">Tasa Bs (/ USDT)</th>
+                  <th class="px-4 py-2.5">Resumen Países Guardados</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (snap of snapshots(); track snap.id) {
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-2.5 font-mono text-xs text-slate-700">{{ snap.rate_date }}</td>
+                    <td class="px-4 py-2.5 text-xs text-slate-600">{{ snap.saved_at | date: 'dd/MM/yyyy HH:mm' }}</td>
+                    <td class="px-4 py-2.5 text-right font-mono font-bold text-amber-700">
+                      {{ snap.bs_rate | number: '1.2-2' }}
+                    </td>
+                    <td class="px-4 py-2.5 text-xs text-slate-600">
+                      {{ formatSnapshotSummary(snap.countries_snapshot) }}
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
     </div>
   `,
 })
@@ -370,6 +416,16 @@ export class TasasComponent implements OnInit {
   readonly barinas = signal<RateBoardBarinasTier[]>([]);
   readonly accounts = signal<BinanceAccount[]>([]);
   readonly dailyRates = signal<DailyRate[]>([]);
+  readonly snapshots = signal<
+    Array<{
+      id: string;
+      rate_date: string;
+      bs_rate: number;
+      countries_snapshot: Array<{ account_code: string; margin_pct: number; usdt_rate: number | null }>;
+      barinas_snapshot: Array<{ margin_pct: number; actual_rate: number }>;
+      saved_at: string;
+    }>
+  >([]);
 
   readonly countryRatesMap = signal<Record<string, number>>({});
   readonly countryMarginsMap = signal<Record<string, number>>({});
@@ -459,11 +515,12 @@ export class TasasComponent implements OnInit {
     this.errorMessage.set(null);
 
     try {
-      const [configsRes, barinasRes, accountsRes, ratesRes] = await Promise.all([
+      const [configsRes, barinasRes, accountsRes, ratesRes, snapshotsRes] = await Promise.all([
         this.supabase.getRateBoardConfigs(),
         this.supabase.getRateBoardBarinas(),
         this.supabase.getBinanceAccounts(),
         this.supabase.getDailyRates(),
+        this.supabase.getRateBoardSnapshots(30),
       ]);
 
       const firstError =
@@ -482,6 +539,7 @@ export class TasasComponent implements OnInit {
       this.barinas.set(barinasList);
       this.accounts.set(accountsList);
       this.dailyRates.set(dailyRatesList);
+      this.snapshots.set(snapshotsRes.data ?? []);
 
       const latestRateByAccount = this.buildLatestRateMap(dailyRatesList, accountsList);
 
@@ -692,5 +750,17 @@ export class TasasComponent implements OnInit {
     }
 
     return map;
+  }
+
+  formatSnapshotSummary(
+    items: Array<{ account_code: string; margin_pct: number; usdt_rate: number | null }>
+  ): string {
+    if (!items || items.length === 0) {
+      return '—';
+    }
+    return items
+      .filter((i) => i.usdt_rate !== null && i.usdt_rate !== undefined && Number(i.usdt_rate) > 0)
+      .map((i) => `${i.account_code}: ${i.usdt_rate}`)
+      .join(' · ');
   }
 }

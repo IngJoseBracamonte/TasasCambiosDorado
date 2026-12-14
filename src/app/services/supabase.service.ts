@@ -544,6 +544,27 @@ export class SupabaseService {
     return { data: (data as boolean | null) ?? null, error };
   }
 
+  async getRateBoardSnapshots(limit = 30): Promise<
+    QueryResult<
+      Array<{
+        id: string;
+        rate_date: string;
+        bs_rate: number;
+        countries_snapshot: Array<{ account_code: string; margin_pct: number; usdt_rate: number | null }>;
+        barinas_snapshot: Array<{ margin_pct: number; actual_rate: number }>;
+        saved_at: string;
+      }>
+    >
+  > {
+    const { data, error } = await this.supabase
+      .from('rate_board_snapshots')
+      .select('id, rate_date, bs_rate, countries_snapshot, barinas_snapshot, saved_at')
+      .order('saved_at', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as any) ?? [], error };
+  }
+
   async updateRemittanceOrder(dto: UpdateRemittanceOrderDto): Promise<QueryResult<RemittanceOrder>> {
     const { data, error } = await this.supabase.rpc('update_remittance_order', {
       p_order_id: dto.p_order_id,
