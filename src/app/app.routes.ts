@@ -8,6 +8,7 @@ import { CortesComponent } from './pages/cortes/cortes.component';
 import { LoginComponent } from './pages/login/login.component';
 import { OperadorBsComponent } from './pages/operador-bs/operador-bs.component';
 import { RentabilidadComponent } from './pages/rentabilidad/rentabilidad.component';
+import { TasasComponent } from './pages/tasas/tasas.component';
 
 export const routes: Routes = [
   { path: 'login', component: LoginComponent },
@@ -45,6 +46,11 @@ export const routes: Routes = [
     path: 'audit',
     component: AuditComponent,
     canActivate: [roleGuard(['admin'])],
+  },
+  {
+    path: 'tasas',
+    component: TasasComponent,
+    canActivate: [roleGuard(['admin', 'operador_control', 'atencion_cliente', 'operador_bs'])],
   },
   {
     path: '',

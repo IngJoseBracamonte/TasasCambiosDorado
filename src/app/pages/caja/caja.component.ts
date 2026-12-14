@@ -151,19 +151,6 @@ interface NonVesOrderQueueItem {
           >
             4. Traspaso entre Cuentas
           </button>
-
-          <button
-            type="button"
-            (click)="activeTab.set('rates')"
-            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
-            [ngClass]="
-              activeTab() === 'rates'
-                ? 'bg-white border-amber-600 text-amber-700'
-                : 'border-transparent text-slate-600 hover:text-slate-800'
-            "
-          >
-            5. Tasas Base del Día (/ USDT)
-          </button>
         </div>
 
         <div class="p-6">

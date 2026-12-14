@@ -17,6 +17,11 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: 'Cortes', path: '/cortes', roles: ['admin', 'operador_control'] },
   { label: 'Rentabilidad', path: '/rentabilidad', roles: ['admin'] },
   { label: 'Auditoría', path: '/audit', roles: ['admin'] },
+  {
+    label: 'Tasas',
+    path: '/tasas',
+    roles: ['admin', 'operador_control', 'atencion_cliente', 'operador_bs'],
+  },
 ];
 
 @Component({

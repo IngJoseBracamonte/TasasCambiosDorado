@@ -22,6 +22,8 @@ import {
   OwnerAccount,
   OwnerAccountBalance,
   Profile,
+  RateBoardBarinasTier,
+  RateBoardCountryConfig,
   RegisterInternalAccountTransferDto,
   RegisterInternalAccountTransferResult,
   UpdateCashLedgerEntryDto,
@@ -568,5 +570,41 @@ export class SupabaseService {
       .limit(limit);
 
     return { data: (data as HumanizedAuditLog[] | null) ?? null, error };
+  }
+
+  async getRateBoardConfigs(): Promise<QueryResult<RateBoardCountryConfig[]>> {
+    const { data, error } = await this.supabase
+      .from('rate_board_configs')
+      .select(
+        'id, sort_order, country_label, account_code, row_group, margin_pct, rounding_mode, decimals'
+      )
+      .order('sort_order', { ascending: true });
+
+    return { data: (data as RateBoardCountryConfig[] | null) ?? null, error };
+  }
+
+  async getRateBoardBarinas(): Promise<QueryResult<RateBoardBarinasTier[]>> {
+    const { data, error } = await this.supabase
+      .from('rate_board_barinas')
+      .select('id, sort_order, tier_label, margin_pct, actual_rate')
+      .order('sort_order', { ascending: true });
+
+    return { data: (data as RateBoardBarinasTier[] | null) ?? null, error };
+  }
+
+  async saveRateBoard(
+    rateDate: string,
+    bsRate: number,
+    countries: { id: string; account_code: string; margin_pct: number; usdt_rate: number | null }[],
+    barinas: { id: string; margin_pct: number; actual_rate: number }[]
+  ): Promise<QueryResult<unknown>> {
+    const { data, error } = await this.supabase.rpc('save_rate_board', {
+      p_rate_date: rateDate,
+      p_bs_rate: bsRate,
+      p_countries: countries,
+      p_barinas: barinas,
+    });
+
+    return { data: data ?? null, error };
   }
 }

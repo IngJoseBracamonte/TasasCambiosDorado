@@ -80,6 +80,44 @@ export interface DailyRate {
   updated_at: string;
 }
 
+export type RateBoardRowGroup = 'DIVISOR_LOCAL' | 'DIRECT_BS' | 'COLOMBIA_INVERTED';
+
+export type RateBoardRoundingMode = 'ROUND' | 'ROUNDDOWN';
+
+export interface RateBoardCountryConfig {
+  id: string;
+  sort_order: number;
+  country_label: string;
+  account_code: string;
+  row_group: RateBoardRowGroup;
+  margin_pct: number;
+  rounding_mode: RateBoardRoundingMode;
+  decimals: number;
+}
+
+export interface RateBoardBarinasTier {
+  id: string;
+  sort_order: number;
+  tier_label: string;
+  margin_pct: number;
+  actual_rate: number;
+}
+
+export function applyExcelRounding(
+  value: number,
+  mode: RateBoardRoundingMode,
+  decimals: number
+): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const factor = Math.pow(10, decimals);
+  if (mode === 'ROUNDDOWN') {
+    return Math.floor(value * factor + 1e-9) / factor;
+  }
+  return Math.round(value * factor) / factor;
+}
+
 export interface RemittanceOrder {
   id: string;
   operation_date: string;

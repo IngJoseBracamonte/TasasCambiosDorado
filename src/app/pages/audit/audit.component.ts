@@ -11,6 +11,8 @@ const TABLE_LABELS: Record<string, string> = {
   owner_accounts: 'Cuenta con Dueño',
   daily_cash_closings: 'Cierre Diario',
   daily_rates: 'Tasa del Día',
+  rate_board_configs: 'Tablero de Tasas',
+  rate_board_barinas: 'Tasas Barinas',
   profiles: 'Usuario / Perfil',
 };
 
@@ -60,6 +62,8 @@ const FIELD_LABELS: Array<{ key: string; label: string }> = [
             <option value="owner_accounts">Cuenta con Dueño</option>
             <option value="daily_cash_closings">Cierre Diario</option>
             <option value="daily_rates">Tasa del Día</option>
+            <option value="rate_board_configs">Tablero de Tasas</option>
+            <option value="rate_board_barinas">Tasas Barinas</option>
             <option value="profiles">Usuario / Perfil</option>
           </select>
 
