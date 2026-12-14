@@ -10,6 +10,8 @@ import {
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
   getTodayIsoDate,
+  isOwnerAccountCompatible,
+  OwnerAccount,
   RemittanceOrder,
 } from '../../models/accounting.models';
 import { SupabaseService } from '../../services/supabase.service';
@@ -101,13 +103,33 @@ import { SupabaseService } from '../../services/supabase.service';
           </div>
 
           <div>
+            <label for="att-owner-account" class="block text-sm font-medium text-slate-700 mb-1">
+              Cuenta de Entrada (Dueño)
+            </label>
+            <select
+              id="att-owner-account"
+              [ngModel]="originOwnerAccountId()"
+              (ngModelChange)="onOriginOwnerAccountChange($event)"
+              name="originOwnerAccountId"
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              <option value="">Sin Dueño (Directo Jefe / Externo)</option>
+              @for (oa of visibleOriginOwnerAccounts(); track oa.id) {
+                <option [value]="oa.id">
+                  {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                </option>
+              }
+            </select>
+          </div>
+
+          <div>
             <label for="att-origin" class="block text-sm font-medium text-slate-700 mb-1">
               Moneda Origen (Recibida)
             </label>
             <select
               id="att-origin"
               [ngModel]="originAccount()"
-              (ngModelChange)="originAccount.set($event)"
+              (ngModelChange)="onOriginAccountChange($event)"
               name="originAccount"
               required
               class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
@@ -315,6 +337,7 @@ export class AtencionComponent implements OnInit {
   readonly todayProcessDate = getTodayIsoDate();
 
   readonly accounts = signal<BinanceAccount[]>([]);
+  readonly ownerAccounts = signal<OwnerAccount[]>([]);
   readonly orders = signal<RemittanceOrder[]>([]);
   readonly loading = signal(false);
   readonly saving = signal(false);
@@ -323,6 +346,8 @@ export class AtencionComponent implements OnInit {
 
   readonly operationDate = signal(getTodayIsoDate());
   readonly cutoffPeriod = signal(getCurrentCutoffPeriod());
+  readonly originOwnerAccountId = signal('');
+  readonly originCurrencyFilterActive = signal(false);
   readonly originAccount = signal('COP');
   readonly destinationAccount = signal('VES');
   readonly botQuoteMode = signal<BotQuoteMode>('RATE');
@@ -330,6 +355,19 @@ export class AtencionComponent implements OnInit {
   readonly amountReceivedOrigin = signal<number>(0);
   readonly amountToDeliverDest = signal<number>(0);
   readonly notes = signal('');
+
+  readonly activeOwnerAccounts = computed(() =>
+    this.ownerAccounts().filter((oa) => oa.is_active)
+  );
+
+  readonly visibleOriginOwnerAccounts = computed(() => {
+    const active = this.activeOwnerAccounts();
+    if (!this.originCurrencyFilterActive()) {
+      return active;
+    }
+    const origin = this.originAccount();
+    return active.filter((oa) => isOwnerAccountCompatible(oa.account_code, origin));
+  });
 
   readonly selectedOriginAccount = computed(() =>
     this.accounts().find((acc) => acc.code === this.originAccount())
@@ -377,19 +415,60 @@ export class AtencionComponent implements OnInit {
     }
   }
 
+  onOriginOwnerAccountChange(ownerAccountId: string): void {
+    this.originOwnerAccountId.set(ownerAccountId);
+    if (!ownerAccountId) {
+      this.originCurrencyFilterActive.set(false);
+      return;
+    }
+
+    const selected = this.activeOwnerAccounts().find((oa) => oa.id === ownerAccountId);
+    if (!selected) {
+      return;
+    }
+
+    if (selected.account_code === 'USD') {
+      if (!this.originAccount().startsWith('USD')) {
+        const firstUsd = this.accounts().find((acc) => acc.code.startsWith('USD'));
+        if (firstUsd) {
+          this.originAccount.set(firstUsd.code);
+        }
+      }
+      return;
+    }
+
+    if (this.accounts().some((acc) => acc.code === selected.account_code)) {
+      this.originAccount.set(selected.account_code);
+    }
+  }
+
+  onOriginAccountChange(accountCode: string): void {
+    this.originAccount.set(accountCode);
+    this.originCurrencyFilterActive.set(true);
+
+    const currentOwnerId = this.originOwnerAccountId();
+    if (currentOwnerId) {
+      const selected = this.activeOwnerAccounts().find((oa) => oa.id === currentOwnerId);
+      if (!selected || !isOwnerAccountCompatible(selected.account_code, accountCode)) {
+        this.originOwnerAccountId.set('');
+      }
+    }
+  }
+
   async loadData(): Promise<void> {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const [accountsRes, ordersRes] = await Promise.all([
+    const [accountsRes, ownerAccountsRes, ordersRes] = await Promise.all([
       this.supabase.getBinanceAccounts(),
+      this.supabase.getOwnerAccounts(),
       this.supabase.getOrders({ limit: 80 }),
     ]);
 
     this.loading.set(false);
 
     if (accountsRes.error) {
-      this.errorMessage.set(`Error cargando cuentas Binance: ${accountsRes.error.message}`);
+      this.errorMessage.set(`Error cargando monedas: ${accountsRes.error.message}`);
       return;
     }
 
@@ -399,6 +478,7 @@ export class AtencionComponent implements OnInit {
     }
 
     this.accounts.set(accountsRes.data ?? []);
+    this.ownerAccounts.set(ownerAccountsRes.data ?? []);
     this.orders.set(ordersRes.data ?? []);
   }
 
@@ -434,6 +514,7 @@ export class AtencionComponent implements OnInit {
       cutoff_period: this.cutoffPeriod(),
       origin_account: this.originAccount(),
       destination_account: this.destinationAccount(),
+      origin_owner_account_id: this.originOwnerAccountId() || null,
       bot_quote_mode: this.botQuoteMode(),
       bot_quote_value: this.botQuoteValue(),
       amount_received_origin: this.amountReceivedOrigin(),
@@ -451,6 +532,8 @@ export class AtencionComponent implements OnInit {
     this.successMessage.set(
       `Orden ${data.origin_account} → ${data.destination_account} registrada (ID ${data.id.slice(0, 8)}). Ingreso en Caja generado automáticamente.`
     );
+    this.originOwnerAccountId.set('');
+    this.originCurrencyFilterActive.set(false);
     this.amountReceivedOrigin.set(0);
     this.amountToDeliverDest.set(0);
     this.notes.set('');

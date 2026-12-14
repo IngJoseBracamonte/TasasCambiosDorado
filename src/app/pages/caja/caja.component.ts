@@ -11,9 +11,11 @@ import {
   DailyRate,
   formatShortDateTime,
   getCashCategoryLabel,
+  getCashEntryTypeLabel,
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
   getTodayIsoDate,
+  isOwnerAccountCompatible,
   OwnerAccount,
   P2pDirection,
   RemittanceOrder,
@@ -21,7 +23,7 @@ import {
 } from '../../models/accounting.models';
 import { SupabaseService } from '../../services/supabase.service';
 
-type ControlTab = 'entry' | 'p2p' | 'payout' | 'rates';
+type ControlTab = 'entry' | 'p2p' | 'payout' | 'transfer' | 'rates';
 
 interface DailyLedgerGroup {
   date: string;
@@ -82,7 +84,7 @@ interface NonVesOrderQueueItem {
                 : 'border-transparent text-slate-600 hover:text-slate-800'
             "
           >
-            1. Ingreso / Egreso Caja
+            1. Ingreso / Egreso / Salidas Jefe
           </button>
 
           <button
@@ -118,6 +120,19 @@ interface NonVesOrderQueueItem {
 
           <button
             type="button"
+            (click)="activeTab.set('transfer')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'transfer'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            4. Traspaso entre Cuentas
+          </button>
+
+          <button
+            type="button"
             (click)="activeTab.set('rates')"
             class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
             [ngClass]="
@@ -126,7 +141,7 @@ interface NonVesOrderQueueItem {
                 : 'border-transparent text-slate-600 hover:text-slate-800'
             "
           >
-            4. Tasas Base del Día (/ USDT)
+            5. Tasas Base del Día (/ USDT)
           </button>
         </div>
 
@@ -174,8 +189,11 @@ interface NonVesOrderQueueItem {
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="GASTO_BANCARIO">Gasto bancario (ej. 4x1000, 300 CLP)</option>
-                  <option value="AJUSTE">Ajuste</option>
+                  <option value="SALIDA_JEFE">Salida del Jefe (Sin ganancia)</option>
+                  <option value="SALIDA_CONTROL">Salida por Control (Sin ganancia)</option>
+                  <option value="ENTRADA_JEFE">Entrada / Fondeo del Jefe (Sin ganancia)</option>
+                  <option value="GASTO_BANCARIO">Gasto Bancario Explícito (4x1000 / Comisión fija)</option>
+                  <option value="AJUSTE">Ajuste Manual</option>
                 </select>
               </div>
 
@@ -187,13 +205,13 @@ interface NonVesOrderQueueItem {
                   id="ce-type"
                   [ngModel]="entryType()"
                   (ngModelChange)="entryType.set($event)"
-                  [disabled]="entryCategory() === 'GASTO_BANCARIO'"
+                  [disabled]="isEntryTypeLocked()"
                   name="entryType"
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white disabled:bg-slate-100"
                 >
-                  <option value="EGRESO">EGRESO</option>
-                  <option value="INGRESO">INGRESO</option>
+                  <option value="EGRESO">Egreso</option>
+                  <option value="INGRESO">Ingreso</option>
                 </select>
               </div>
 
@@ -217,7 +235,7 @@ interface NonVesOrderQueueItem {
 
               <div>
                 <label for="ce-owner-account" class="block text-xs font-medium text-slate-700 mb-1">
-                  Cuenta / Dueño (Opcional)
+                  Cuenta por Dueño / Sin Dueño
                 </label>
                 <select
                   id="ce-owner-account"
@@ -226,7 +244,7 @@ interface NonVesOrderQueueItem {
                   name="entryOwnerAccountId"
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="">Sin cuenta específica</option>
+                  <option value="">Sin Dueño (Fondos Jefe / Externo)</option>
                   @for (oa of availableEntryOwnerAccounts(); track oa.id) {
                     <option [value]="oa.id">
                       {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
@@ -269,9 +287,15 @@ interface NonVesOrderQueueItem {
               </div>
 
               <div class="md:col-span-4 flex flex-wrap items-center justify-between gap-3">
-                <p class="text-xs text-slate-500">
-                  Los gastos bancarios siempre se registran por su monto exacto como EGRESO (sin autocalcular porcentajes).
-                </p>
+                @if (isBossOrControlCategory()) {
+                  <div class="px-3 py-2 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-xs flex-1">
+                    <strong>Aviso:</strong> Las salidas del Jefe, salidas por Control y entradas del Jefe ajustan los saldos de caja y cuentas sin alterar la ganancia comercial.
+                  </div>
+                } @else {
+                  <p class="text-xs text-slate-500">
+                    Los gastos bancarios siempre se registran por su monto exacto como egreso (sin autocalcular porcentajes).
+                  </p>
+                }
                 <button
                   type="submit"
                   [disabled]="saving()"
@@ -321,7 +345,7 @@ interface NonVesOrderQueueItem {
                 <select
                   id="p2p-acc"
                   [ngModel]="p2pCurrencyAccount()"
-                  (ngModelChange)="p2pCurrencyAccount.set($event)"
+                  (ngModelChange)="onP2pCurrencyChange($event)"
                   name="p2pCurrencyAccount"
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
@@ -346,6 +370,46 @@ interface NonVesOrderQueueItem {
                 >
                   <option value="TO_USDT">Moneda → USDT (Egreso moneda / Ingreso USDT)</option>
                   <option value="FROM_USDT">USDT → Moneda (Egreso USDT / Ingreso moneda)</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="p2p-owner-acc" class="block text-xs font-medium text-slate-700 mb-1">
+                  Cuenta por Dueño ({{ p2pCurrencyAccount() }})
+                </label>
+                <select
+                  id="p2p-owner-acc"
+                  [ngModel]="p2pOwnerAccountId()"
+                  (ngModelChange)="p2pOwnerAccountId.set($event)"
+                  name="p2pOwnerAccountId"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Sin Dueño (Fondos Jefe / Externo)</option>
+                  @for (oa of availableP2pOwnerAccounts(); track oa.id) {
+                    <option [value]="oa.id">
+                      {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                    </option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label for="p2p-usdt-owner-acc" class="block text-xs font-medium text-slate-700 mb-1">
+                  Cuenta USDT (Opcional)
+                </label>
+                <select
+                  id="p2p-usdt-owner-acc"
+                  [ngModel]="p2pUsdtOwnerAccountId()"
+                  (ngModelChange)="p2pUsdtOwnerAccountId.set($event)"
+                  name="p2pUsdtOwnerAccountId"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Sin Dueño (Fondos Jefe / Externo)</option>
+                  @for (oa of availableUsdtOwnerAccounts(); track oa.id) {
+                    <option [value]="oa.id">
+                      {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                    </option>
+                  }
                 </select>
               </div>
 
@@ -506,6 +570,26 @@ interface NonVesOrderQueueItem {
                     </div>
 
                     <div>
+                      <label for="intl-owner-acc" class="block text-xs font-medium text-slate-700 mb-1">
+                        Cuenta de Salida ({{ sel.order.destination_account }})
+                      </label>
+                      <select
+                        id="intl-owner-acc"
+                        [ngModel]="intlOwnerAccountId()"
+                        (ngModelChange)="intlOwnerAccountId.set($event)"
+                        name="intlOwnerAccountId"
+                        class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                      >
+                        <option value="">Sin Dueño (Fondos Jefe / Externo)</option>
+                        @for (oa of availableIntlOwnerAccounts(); track oa.id) {
+                          <option [value]="oa.id">
+                            {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                          </option>
+                        }
+                      </select>
+                    </div>
+
+                    <div>
                       <label for="intl-notes" class="block text-xs font-medium text-slate-700 mb-1">
                         Referencia de Transferencia
                       </label>
@@ -590,7 +674,135 @@ interface NonVesOrderQueueItem {
             </div>
           }
 
-          <!-- TAB 4: Tasas Base del Día (/ USDT) -->
+          <!-- TAB 4: Traspaso entre Cuentas -->
+          @if (activeTab() === 'transfer') {
+            <form (ngSubmit)="submitInternalTransfer()" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label for="tr-from" class="block text-xs font-medium text-slate-700 mb-1">
+                  Cuenta Origen (Sale el saldo)
+                </label>
+                <select
+                  id="tr-from"
+                  [ngModel]="transferFromAccountId()"
+                  (ngModelChange)="onTransferFromChange($event)"
+                  name="transferFromAccountId"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Selecciona cuenta origen...</option>
+                  @for (oa of activeOwnerAccounts(); track oa.id) {
+                    <option [value]="oa.id">
+                      {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                    </option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label for="tr-to" class="block text-xs font-medium text-slate-700 mb-1">
+                  Cuenta Destino (Recibe el saldo)
+                </label>
+                <select
+                  id="tr-to"
+                  [ngModel]="transferToAccountId()"
+                  (ngModelChange)="transferToAccountId.set($event)"
+                  name="transferToAccountId"
+                  required
+                  [disabled]="!transferFromAccountId()"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white disabled:bg-slate-100"
+                >
+                  <option value="">Selecciona cuenta destino...</option>
+                  @for (oa of availableTransferTargetAccounts(); track oa.id) {
+                    <option [value]="oa.id">
+                      {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                    </option>
+                  }
+                </select>
+              </div>
+
+              <div>
+                <label for="tr-amount" class="block text-xs font-medium text-slate-700 mb-1">
+                  Monto a Traspasar
+                  @if (selectedTransferFromAccount(); as fromAcc) {
+                    ({{ fromAcc.account_code }})
+                  }
+                </label>
+                <input
+                  id="tr-amount"
+                  type="number"
+                  step="0.0001"
+                  min="0.0001"
+                  [ngModel]="transferAmount()"
+                  (ngModelChange)="transferAmount.set(+$event)"
+                  name="transferAmount"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="tr-date" class="block text-xs font-medium text-slate-700 mb-1">
+                  Fecha de Traspaso
+                </label>
+                <input
+                  id="tr-date"
+                  type="date"
+                  [ngModel]="transferDate()"
+                  (ngModelChange)="transferDate.set($event)"
+                  name="transferDate"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="tr-fee" class="block text-xs font-medium text-slate-700 mb-1">
+                  Gasto Bancario en Origen (Opcional)
+                </label>
+                <input
+                  id="tr-fee"
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  [ngModel]="transferBankFee()"
+                  (ngModelChange)="transferBankFee.set(+$event)"
+                  name="transferBankFee"
+                  placeholder="0.00"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label for="tr-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                  Nota / Referencia
+                </label>
+                <input
+                  id="tr-notes"
+                  type="text"
+                  [ngModel]="transferNotes()"
+                  (ngModelChange)="transferNotes.set($event)"
+                  name="transferNotes"
+                  placeholder="Ej. Fondeo entre cuentas de la misma moneda"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div class="md:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p class="text-xs text-slate-500">
+                  El traspaso mueve saldo en la misma moneda entre dos cuentas con dueño sin afectar la ganancia comercial.
+                </p>
+                <button
+                  type="submit"
+                  [disabled]="saving()"
+                  class="px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm transition disabled:opacity-50"
+                >
+                  {{ saving() ? 'Transfiriendo...' : 'Registrar Traspaso' }}
+                </button>
+              </div>
+            </form>
+          }
+
+          <!-- TAB 5: Tasas Base del Día (/ USDT) -->
           @if (activeTab() === 'rates') {
             <div class="space-y-5">
               <form (ngSubmit)="submitDailyRate()" class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
@@ -701,26 +913,21 @@ interface NonVesOrderQueueItem {
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            @if (selectedOwnerAccountId()) {
-              <span
-                class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-100 text-amber-900 text-xs font-semibold"
-              >
-                Cuenta:
-                @if (selectedOwnerAccountInfo(); as oaInfo) {
-                  {{ oaInfo.account_name }} ({{ oaInfo.owner_name }})
-                } @else {
-                  Cuenta seleccionada
-                }
-                <button
-                  type="button"
-                  (click)="clearOwnerAccountFilter()"
-                  class="ml-1 px-1.5 py-0.5 rounded-full bg-amber-200 hover:bg-amber-300 text-amber-900 text-[11px] font-bold transition"
-                  title="Quitar filtro de cuenta"
-                >
-                  Quitar filtro
-                </button>
-              </span>
-            }
+            <label for="caja-owner-filter" class="text-xs font-medium text-slate-600">Cuenta:</label>
+            <select
+              id="caja-owner-filter"
+              [value]="selectedOwnerAccountId() || 'ALL'"
+              (change)="onOwnerAccountFilterChange($event)"
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700"
+            >
+              <option value="ALL">Todas las cuentas</option>
+              <option value="UNASSIGNED">Solo Sin Dueño (Fondos Jefe / Externo)</option>
+              @for (oa of ownerAccounts(); track oa.id) {
+                <option [value]="oa.id">
+                  {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                </option>
+              }
+            </select>
 
             <label for="caja-filter" class="text-xs font-medium text-slate-600">Moneda:</label>
             <select
@@ -797,7 +1004,7 @@ interface NonVesOrderQueueItem {
                                   : 'bg-rose-100 text-rose-800'
                               "
                             >
-                              {{ row.entry_type }}
+                              {{ getCashEntryTypeLabel(row.entry_type) }}
                             </span>
                           </td>
                           <td
@@ -810,6 +1017,8 @@ interface NonVesOrderQueueItem {
                             <div>{{ row.account_code }}</div>
                             @if (getOwnerAccountLabel(row.owner_account_id); as accountLabel) {
                               <div class="text-[11px] font-normal text-slate-500">{{ accountLabel }}</div>
+                            } @else {
+                              <div class="text-[11px] font-normal text-slate-400">Sin Dueño</div>
                             }
                           </td>
                           <td class="px-4 py-2.5">
@@ -844,6 +1053,7 @@ export class CajaComponent implements OnInit {
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
   readonly getCashCategoryLabel = getCashCategoryLabel;
+  readonly getCashEntryTypeLabel = getCashEntryTypeLabel;
   readonly formatShortDate = formatShortDateTime;
 
   readonly activeTab = signal<ControlTab>('entry');
@@ -863,7 +1073,7 @@ export class CajaComponent implements OnInit {
   // Tab 1: Ingreso / Egreso Caja
   readonly entryDate = signal(getTodayIsoDate());
   readonly entryCutoff = signal(getCurrentCutoffPeriod());
-  readonly entryCategory = signal<CashCategory>('GASTO_BANCARIO');
+  readonly entryCategory = signal<CashCategory>('SALIDA_JEFE');
   readonly entryType = signal<CashEntryType>('EGRESO');
   readonly entryAccount = signal('COP');
   readonly entryOwnerAccountId = signal('');
@@ -875,12 +1085,15 @@ export class CajaComponent implements OnInit {
   readonly p2pCutoff = signal(getCurrentCutoffPeriod());
   readonly p2pCurrencyAccount = signal('BRL');
   readonly p2pDirection = signal<P2pDirection>('FROM_USDT');
+  readonly p2pOwnerAccountId = signal('');
+  readonly p2pUsdtOwnerAccountId = signal('');
   readonly p2pCurrencyAmount = signal<number>(0);
   readonly p2pUsdtAmount = signal<number>(0);
   readonly p2pNotes = signal('');
 
   // Tab 3: Pago Internacional != VES
   readonly selectedIntlOrderId = signal<string | null>(null);
+  readonly intlOwnerAccountId = signal('');
   readonly intlPayoutAmount = signal<number>(0);
   readonly intlPayoutDate = signal(getTodayIsoDate());
   readonly intlPayoutNotes = signal('');
@@ -888,7 +1101,15 @@ export class CajaComponent implements OnInit {
   readonly intlBankFeeAccount = signal('CLP');
   readonly intlBankFeeNotes = signal('');
 
-  // Tab 4: Tasas Base del Día
+  // Tab 4: Traspaso entre Cuentas
+  readonly transferFromAccountId = signal('');
+  readonly transferToAccountId = signal('');
+  readonly transferAmount = signal<number>(0);
+  readonly transferDate = signal(getTodayIsoDate());
+  readonly transferBankFee = signal<number>(0);
+  readonly transferNotes = signal('');
+
+  // Tab 5: Tasas Base del Día
   readonly rateDate = signal(getTodayIsoDate());
   readonly rateAccountCode = signal('COP');
   readonly rateValue = signal<number>(0);
@@ -897,9 +1118,69 @@ export class CajaComponent implements OnInit {
     this.accounts().filter((acc) => acc.code !== 'USDT')
   );
 
+  readonly activeOwnerAccounts = computed(() =>
+    this.ownerAccounts().filter((oa) => oa.is_active)
+  );
+
+  readonly isEntryTypeLocked = computed(() => {
+    const cat = this.entryCategory();
+    return (
+      cat === 'GASTO_BANCARIO' ||
+      cat === 'SALIDA_JEFE' ||
+      cat === 'SALIDA_CONTROL' ||
+      cat === 'ENTRADA_JEFE'
+    );
+  });
+
+  readonly isBossOrControlCategory = computed(() => {
+    const cat = this.entryCategory();
+    return cat === 'SALIDA_JEFE' || cat === 'SALIDA_CONTROL' || cat === 'ENTRADA_JEFE';
+  });
+
   readonly availableEntryOwnerAccounts = computed(() => {
     const currency = this.entryAccount();
-    return this.ownerAccounts().filter((oa) => oa.is_active && oa.account_code === currency);
+    return this.activeOwnerAccounts().filter((oa) =>
+      isOwnerAccountCompatible(oa.account_code, currency)
+    );
+  });
+
+  readonly availableP2pOwnerAccounts = computed(() => {
+    const currency = this.p2pCurrencyAccount();
+    return this.activeOwnerAccounts().filter((oa) =>
+      isOwnerAccountCompatible(oa.account_code, currency)
+    );
+  });
+
+  readonly availableUsdtOwnerAccounts = computed(() =>
+    this.activeOwnerAccounts().filter((oa) => oa.account_code === 'USDT')
+  );
+
+  readonly availableIntlOwnerAccounts = computed(() => {
+    const sel = this.selectedIntlItem();
+    if (!sel) {
+      return [];
+    }
+    return this.activeOwnerAccounts().filter((oa) =>
+      isOwnerAccountCompatible(oa.account_code, sel.order.destination_account)
+    );
+  });
+
+  readonly selectedTransferFromAccount = computed(() => {
+    const fromId = this.transferFromAccountId();
+    if (!fromId) {
+      return null;
+    }
+    return this.ownerAccountMap().get(fromId) ?? null;
+  });
+
+  readonly availableTransferTargetAccounts = computed(() => {
+    const fromAcc = this.selectedTransferFromAccount();
+    if (!fromAcc) {
+      return [];
+    }
+    return this.activeOwnerAccounts().filter(
+      (oa) => oa.id !== fromAcc.id && oa.account_code === fromAcc.account_code
+    );
   });
 
   readonly ownerAccountMap = computed(() => {
@@ -1011,14 +1292,53 @@ export class CajaComponent implements OnInit {
     this.selectedCurrencyFilter.set(target.value);
   }
 
+  async onOwnerAccountFilterChange(event: Event): Promise<void> {
+    const target = event.target as HTMLSelectElement;
+    const value = target.value;
+    const nextFilter = value === 'ALL' ? null : value;
+    this.selectedOwnerAccountId.set(nextFilter);
+
+    await this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { ownerAccountId: nextFilter },
+      queryParamsHandling: 'merge',
+    });
+    await this.loadAll();
+  }
+
   onEntryAccountChange(accountCode: string): void {
     this.entryAccount.set(accountCode);
     const currentOwnerId = this.entryOwnerAccountId();
     if (currentOwnerId) {
       const selected = this.ownerAccountMap().get(currentOwnerId);
-      if (!selected || selected.account_code !== accountCode) {
+      if (!selected || !isOwnerAccountCompatible(selected.account_code, accountCode)) {
         this.entryOwnerAccountId.set('');
       }
+    }
+  }
+
+  onP2pCurrencyChange(accountCode: string): void {
+    this.p2pCurrencyAccount.set(accountCode);
+    const currentOwnerId = this.p2pOwnerAccountId();
+    if (currentOwnerId) {
+      const selected = this.ownerAccountMap().get(currentOwnerId);
+      if (!selected || !isOwnerAccountCompatible(selected.account_code, accountCode)) {
+        this.p2pOwnerAccountId.set('');
+      }
+    }
+  }
+
+  onTransferFromChange(fromId: string): void {
+    this.transferFromAccountId.set(fromId);
+    const fromAcc = fromId ? this.ownerAccountMap().get(fromId) : null;
+    const toId = this.transferToAccountId();
+    if (!fromAcc || !toId) {
+      this.transferToAccountId.set('');
+      return;
+    }
+    const toAcc = this.ownerAccountMap().get(toId);
+    if (!toAcc || toAcc.id === fromAcc.id || toAcc.account_code !== fromAcc.account_code) {
+      this.transferToAccountId.set('');
     }
   }
 
@@ -1042,13 +1362,16 @@ export class CajaComponent implements OnInit {
 
   onEntryCategoryChange(category: CashCategory): void {
     this.entryCategory.set(category);
-    if (category === 'GASTO_BANCARIO') {
+    if (category === 'GASTO_BANCARIO' || category === 'SALIDA_JEFE' || category === 'SALIDA_CONTROL') {
       this.entryType.set('EGRESO');
+    } else if (category === 'ENTRADA_JEFE') {
+      this.entryType.set('INGRESO');
     }
   }
 
   selectIntlOrder(item: NonVesOrderQueueItem): void {
     this.selectedIntlOrderId.set(item.order.id);
+    this.intlOwnerAccountId.set('');
     this.intlPayoutAmount.set(item.remainingAmount > 0 ? item.remainingAmount : item.order.amount_to_deliver_dest);
     this.intlBankFeeAmount.set(0);
     this.intlBankFeeAccount.set(item.order.destination_account);
@@ -1060,13 +1383,17 @@ export class CajaComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const ownerAccountFilter = this.selectedOwnerAccountId() ?? undefined;
+    const ownerFilterValue = this.selectedOwnerAccountId();
+    const onlyUnassigned = ownerFilterValue === 'UNASSIGNED';
+    const ownerAccountFilter =
+      ownerFilterValue && ownerFilterValue !== 'UNASSIGNED' ? ownerFilterValue : undefined;
 
     const [accountsRes, ownerAccountsRes, ledgerRes, ratesRes, ordersRes] = await Promise.all([
       this.supabase.getBinanceAccounts(),
       this.supabase.getOwnerAccounts(),
       this.supabase.getCashLedger({
         ownerAccountId: ownerAccountFilter,
+        onlyUnassigned,
         limit: 300,
       }),
       this.supabase.getDailyRates(),
@@ -1110,8 +1437,13 @@ export class CajaComponent implements OnInit {
       return;
     }
 
+    const category = this.entryCategory();
     const effectiveType: CashEntryType =
-      this.entryCategory() === 'GASTO_BANCARIO' ? 'EGRESO' : this.entryType();
+      category === 'GASTO_BANCARIO' || category === 'SALIDA_JEFE' || category === 'SALIDA_CONTROL'
+        ? 'EGRESO'
+        : category === 'ENTRADA_JEFE'
+          ? 'INGRESO'
+          : this.entryType();
 
     this.saving.set(true);
     const { data, error } = await this.supabase.createCashEntry({
@@ -1119,7 +1451,7 @@ export class CajaComponent implements OnInit {
       cutoff_period: this.entryCutoff(),
       account_code: this.entryAccount(),
       entry_type: effectiveType,
-      category: this.entryCategory(),
+      category,
       amount: this.entryAmount(),
       owner_account_id: this.entryOwnerAccountId() || null,
       notes: this.entryNotes().trim() || null,
@@ -1132,7 +1464,7 @@ export class CajaComponent implements OnInit {
     }
 
     this.successMessage.set(
-      `${data.entry_type} de ${data.amount} ${data.account_code} (${getCashCategoryLabel(data.category)}) registrado en Caja.`
+      `${getCashEntryTypeLabel(data.entry_type)} de ${data.amount} ${data.account_code} (${getCashCategoryLabel(data.category)}) registrado en Caja.`
     );
     this.entryAmount.set(0);
     this.entryOwnerAccountId.set('');
@@ -1158,6 +1490,8 @@ export class CajaComponent implements OnInit {
       p_currency_amount: this.p2pCurrencyAmount(),
       p_usdt_amount: this.p2pUsdtAmount(),
       p_notes: this.p2pNotes().trim() || null,
+      p_owner_account_id: this.p2pOwnerAccountId() || null,
+      p_usdt_owner_account_id: this.p2pUsdtOwnerAccountId() || null,
     });
     this.saving.set(false);
 
@@ -1205,6 +1539,7 @@ export class CajaComponent implements OnInit {
       p_bank_fee_account: this.intlBankFeeAmount() > 0 ? this.intlBankFeeAccount() : null,
       p_notes: this.intlPayoutNotes().trim() || null,
       p_bank_fee_notes: this.intlBankFeeAmount() > 0 ? this.intlBankFeeNotes().trim() || null : null,
+      p_owner_account_id: this.intlOwnerAccountId() || null,
     });
 
     this.saving.set(false);
@@ -1215,11 +1550,68 @@ export class CajaComponent implements OnInit {
     }
 
     this.successMessage.set(
-      `Pago internacional registrado. Estado orden #${sel.order.id.slice(0, 8)}: ${data.new_order_status} (Total pagado: ${data.total_paid_dest} ${sel.order.destination_account}).`
+      `Pago internacional registrado. Estado orden #${sel.order.id.slice(0, 8)}: ${getOrderStatusLabel(data.new_order_status)} (Total pagado: ${data.total_paid_dest} ${sel.order.destination_account}).`
     );
+    this.intlOwnerAccountId.set('');
     this.intlBankFeeAmount.set(0);
     this.intlBankFeeNotes.set('');
     this.intlPayoutNotes.set('');
+    await this.loadAll();
+  }
+
+  async submitInternalTransfer(): Promise<void> {
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    const fromId = this.transferFromAccountId();
+    const toId = this.transferToAccountId();
+    const amount = this.transferAmount();
+    const fee = this.transferBankFee() || 0;
+
+    if (!fromId || !toId) {
+      this.errorMessage.set('Debes seleccionar la cuenta origen y la cuenta destino.');
+      return;
+    }
+
+    if (fromId === toId) {
+      this.errorMessage.set('La cuenta origen y la cuenta destino deben ser distintas.');
+      return;
+    }
+
+    if (amount <= 0) {
+      this.errorMessage.set('El monto a traspasar debe ser mayor que cero.');
+      return;
+    }
+
+    if (fee < 0) {
+      this.errorMessage.set('El gasto bancario no puede ser negativo.');
+      return;
+    }
+
+    this.saving.set(true);
+    const { data, error } = await this.supabase.registerInternalAccountTransfer({
+      p_from_owner_account_id: fromId,
+      p_to_owner_account_id: toId,
+      p_amount: amount,
+      p_processed_date: this.transferDate(),
+      p_notes: this.transferNotes().trim() || null,
+      p_bank_fee_amount: fee,
+    });
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo registrar el traspaso entre cuentas.');
+      return;
+    }
+
+    const fromAcc = this.ownerAccountMap().get(fromId);
+    const toAcc = this.ownerAccountMap().get(toId);
+    this.successMessage.set(
+      `Traspaso de ${amount} ${fromAcc?.account_code ?? ''} registrado (${fromAcc?.account_name ?? 'Origen'} → ${toAcc?.account_name ?? 'Destino'}).`
+    );
+    this.transferAmount.set(0);
+    this.transferBankFee.set(0);
+    this.transferNotes.set('');
     await this.loadAll();
   }
 

@@ -21,11 +21,14 @@ import {
   OwnerAccount,
   OwnerAccountBalance,
   Profile,
+  RegisterInternalAccountTransferDto,
+  RegisterInternalAccountTransferResult,
   RegisterOrderPayoutDto,
   RegisterOrderPayoutResult,
   RegisterP2pConversionDto,
   RegisterP2pConversionResult,
   RemittanceOrder,
+  UnassignedAccountSummary,
 } from '../models/accounting.models';
 
 export interface QueryResult<T> {
@@ -44,6 +47,7 @@ export interface OrdersFilter {
 export interface CashLedgerFilter {
   accountCode?: string;
   ownerAccountId?: string;
+  onlyUnassigned?: boolean;
   orderIds?: string[];
   categories?: CashCategory[];
   limit?: number;
@@ -161,7 +165,7 @@ export class SupabaseService {
     let query = this.supabase
       .from('remittance_orders')
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, origin_owner_account_id, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -196,6 +200,7 @@ export class SupabaseService {
         voucher_date: dto.voucher_date ?? dto.operation_date,
         origin_account: dto.origin_account,
         destination_account: dto.destination_account,
+        origin_owner_account_id: dto.origin_owner_account_id ?? null,
         bot_quote_mode: dto.bot_quote_mode,
         bot_quote_value: dto.bot_quote_value,
         amount_received_origin: dto.amount_received_origin,
@@ -203,7 +208,7 @@ export class SupabaseService {
         notes: dto.notes ?? null,
       })
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, origin_owner_account_id, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
       )
       .single();
 
@@ -224,7 +229,9 @@ export class SupabaseService {
       query = query.eq('account_code', filters.accountCode);
     }
 
-    if (filters.ownerAccountId) {
+    if (filters.onlyUnassigned) {
+      query = query.is('owner_account_id', null);
+    } else if (filters.ownerAccountId) {
       query = query.eq('owner_account_id', filters.ownerAccountId);
     }
 
@@ -357,6 +364,17 @@ export class SupabaseService {
     return { data: (data as DailyCashClosingRecord | null) ?? null, error };
   }
 
+  async getUnassignedAccountSummary(): Promise<QueryResult<UnassignedAccountSummary[]>> {
+    const { data, error } = await this.supabase
+      .from('v_unassigned_account_summary')
+      .select(
+        'account_code, total_inflows, total_outflows, boss_outflows, net_balance, movements_count'
+      )
+      .order('account_code', { ascending: true });
+
+    return { data: (data as UnassignedAccountSummary[] | null) ?? null, error };
+  }
+
   async registerP2pConversion(
     dto: RegisterP2pConversionDto
   ): Promise<QueryResult<RegisterP2pConversionResult>> {
@@ -368,6 +386,8 @@ export class SupabaseService {
       p_currency_amount: dto.p_currency_amount,
       p_usdt_amount: dto.p_usdt_amount,
       p_notes: dto.p_notes ?? null,
+      p_owner_account_id: dto.p_owner_account_id ?? null,
+      p_usdt_owner_account_id: dto.p_usdt_owner_account_id ?? null,
     });
 
     const rows = data as RegisterP2pConversionResult[] | null;
@@ -386,9 +406,26 @@ export class SupabaseService {
       p_bank_fee_account: dto.p_bank_fee_account ?? null,
       p_notes: dto.p_notes ?? null,
       p_bank_fee_notes: dto.p_bank_fee_notes ?? null,
+      p_owner_account_id: dto.p_owner_account_id ?? null,
     });
 
     const rows = data as RegisterOrderPayoutResult[] | null;
+    return { data: rows && rows.length > 0 ? rows[0] : null, error };
+  }
+
+  async registerInternalAccountTransfer(
+    dto: RegisterInternalAccountTransferDto
+  ): Promise<QueryResult<RegisterInternalAccountTransferResult>> {
+    const { data, error } = await this.supabase.rpc('register_internal_account_transfer', {
+      p_from_owner_account_id: dto.p_from_owner_account_id,
+      p_to_owner_account_id: dto.p_to_owner_account_id,
+      p_amount: dto.p_amount,
+      p_processed_date: dto.p_processed_date,
+      p_notes: dto.p_notes ?? null,
+      p_bank_fee_amount: dto.p_bank_fee_amount ?? 0,
+    });
+
+    const rows = data as RegisterInternalAccountTransferResult[] | null;
     return { data: rows && rows.length > 0 ? rows[0] : null, error };
   }
 

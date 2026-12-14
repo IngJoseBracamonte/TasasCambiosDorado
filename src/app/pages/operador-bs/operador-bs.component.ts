@@ -6,6 +6,7 @@ import {
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
   getTodayIsoDate,
+  OwnerAccount,
   RemittanceOrder,
   roundToDecimals,
 } from '../../models/accounting.models';
@@ -155,6 +156,26 @@ interface VesOrderQueueItem {
 
             <form (ngSubmit)="submitPayout()" class="space-y-4">
               <div>
+                <label for="bs-owner-account" class="block text-sm font-medium text-slate-700 mb-1">
+                  Cuenta de Salida (VES)
+                </label>
+                <select
+                  id="bs-owner-account"
+                  [ngModel]="payoutOwnerAccountId()"
+                  (ngModelChange)="payoutOwnerAccountId.set($event)"
+                  name="payoutOwnerAccountId"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Sin Dueño (Fondos Jefe / Externo)</option>
+                  @for (oa of vesOwnerAccounts(); track oa.id) {
+                    <option [value]="oa.id">
+                      {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                    </option>
+                  }
+                </select>
+              </div>
+
+              <div>
                 <label for="bs-amount" class="block text-sm font-medium text-slate-700 mb-1">
                   Monto Pagado en este Abono (VES)
                 </label>
@@ -280,9 +301,11 @@ export class OperadorBsComponent implements OnInit {
   readonly getOrderStatusLabel = getOrderStatusLabel;
 
   readonly orders = signal<RemittanceOrder[]>([]);
+  readonly ownerAccounts = signal<OwnerAccount[]>([]);
   readonly vesPayouts = signal<CashLedgerEntry[]>([]);
   readonly selectedOrderId = signal<string | null>(null);
 
+  readonly payoutOwnerAccountId = signal<string>('');
   readonly payoutAmount = signal<number>(0);
   readonly operationDate = signal(getTodayIsoDate());
   readonly cutoffPeriod = signal(getCurrentCutoffPeriod());
@@ -294,6 +317,10 @@ export class OperadorBsComponent implements OnInit {
   readonly saving = signal(false);
   readonly errorMessage = signal('');
   readonly successMessage = signal('');
+
+  readonly vesOwnerAccounts = computed(() =>
+    this.ownerAccounts().filter((oa) => oa.is_active && oa.account_code === 'VES')
+  );
 
   readonly activeQueue = computed<VesOrderQueueItem[]>(() => {
     const payoutsByOrder = new Map<string, { sum: number; count: number }>();
@@ -349,11 +376,14 @@ export class OperadorBsComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const ordersRes = await this.supabase.getOrders({
-      destinationAccount: 'VES',
-      statuses: ['PENDING', 'PARTIAL'],
-      limit: 100,
-    });
+    const [ordersRes, ownerAccountsRes] = await Promise.all([
+      this.supabase.getOrders({
+        destinationAccount: 'VES',
+        statuses: ['PENDING', 'PARTIAL'],
+        limit: 100,
+      }),
+      this.supabase.getOwnerAccounts(),
+    ]);
 
     if (ordersRes.error) {
       this.loading.set(false);
@@ -361,6 +391,7 @@ export class OperadorBsComponent implements OnInit {
       return;
     }
 
+    this.ownerAccounts.set(ownerAccountsRes.data ?? []);
     const activeOrders = ordersRes.data ?? [];
     this.orders.set(activeOrders);
 
@@ -421,6 +452,7 @@ export class OperadorBsComponent implements OnInit {
       p_bank_fee_account: this.bankFeeAmount() > 0 ? 'VES' : null,
       p_notes: this.payoutNotes().trim() || null,
       p_bank_fee_notes: this.bankFeeAmount() > 0 ? this.bankFeeNotes().trim() || null : null,
+      p_owner_account_id: this.payoutOwnerAccountId() || null,
     });
 
     this.saving.set(false);

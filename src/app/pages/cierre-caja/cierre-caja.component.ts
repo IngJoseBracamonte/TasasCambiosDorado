@@ -10,6 +10,7 @@ import {
   getCurrentCutoffPeriod,
   getTodayIsoDate,
   OwnerAccountBalance,
+  UnassignedAccountSummary,
 } from '../../models/accounting.models';
 import { SupabaseService } from '../../services/supabase.service';
 
@@ -241,6 +242,78 @@ import { SupabaseService } from '../../services/supabase.service';
                       >
                         Movimientos ({{ row.movements_count }})
                       </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+
+      <!-- SECCIÓN 1B: Movimientos Sin Dueño / Fondos Jefe -->
+      <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-bold text-slate-800 text-lg">Movimientos Sin Dueño / Fondos Jefe</h2>
+            <p class="text-xs text-slate-500">
+              Resumen acumulado por moneda de operaciones sin cuenta asignada (fondos directos del jefe o externos).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            (click)="goToAccountMovements('UNASSIGNED')"
+            class="inline-flex items-center px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-800 text-xs font-semibold transition"
+          >
+            Ver Movimientos Sin Dueño
+          </button>
+        </div>
+
+        @if (loading()) {
+          <div class="p-8 text-center text-slate-500 text-sm">Cargando resumen sin dueño...</div>
+        } @else if (unassignedSummary().length === 0) {
+          <div class="p-8 text-center text-slate-500 text-sm">
+            No hay movimientos sin dueño registrados.
+          </div>
+        } @else {
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-slate-600 text-xs border-b border-slate-200">
+                <tr>
+                  <th class="px-6 py-3">Moneda</th>
+                  <th class="px-6 py-3 text-right">Ingresos</th>
+                  <th class="px-6 py-3 text-right">Egresos Totales</th>
+                  <th class="px-6 py-3 text-right">Salidas del Jefe</th>
+                  <th class="px-6 py-3 text-right">Balance Neto</th>
+                  <th class="px-6 py-3 text-right">Movimientos</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (row of unassignedSummary(); track row.account_code) {
+                  <tr class="hover:bg-slate-50 transition">
+                    <td class="px-6 py-3">
+                      <span class="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-800">
+                        {{ row.account_code }}
+                      </span>
+                    </td>
+                    <td class="px-6 py-3 text-right font-mono text-emerald-700">
+                      +{{ row.total_inflows | number: '1.2-4' }}
+                    </td>
+                    <td class="px-6 py-3 text-right font-mono text-rose-700">
+                      -{{ row.total_outflows | number: '1.2-4' }}
+                    </td>
+                    <td class="px-6 py-3 text-right font-mono text-amber-700">
+                      {{ row.boss_outflows | number: '1.2-4' }}
+                    </td>
+                    <td
+                      class="px-6 py-3 text-right font-mono font-bold"
+                      [ngClass]="row.net_balance >= 0 ? 'text-emerald-700' : 'text-rose-700'"
+                    >
+                      {{ row.net_balance >= 0 ? '+' : '' }}{{ row.net_balance | number: '1.2-4' }}
+                    </td>
+                    <td class="px-6 py-3 text-right font-mono text-slate-600">
+                      {{ row.movements_count }}
                     </td>
                   </tr>
                 }
@@ -557,6 +630,7 @@ export class CierreCajaComponent implements OnInit {
 
   readonly currencies = signal<BinanceAccount[]>([]);
   readonly accountBalances = signal<OwnerAccountBalance[]>([]);
+  readonly unassignedSummary = signal<UnassignedAccountSummary[]>([]);
   readonly dailySummary = signal<DailyCashClosingRow[]>([]);
   readonly closingHistory = signal<DailyCashClosingRecord[]>([]);
 
@@ -623,9 +697,10 @@ export class CierreCajaComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const [currenciesRes, balancesRes, summaryRes, closingsRes] = await Promise.all([
+    const [currenciesRes, balancesRes, unassignedRes, summaryRes, closingsRes] = await Promise.all([
       this.supabase.getBinanceAccounts(),
       this.supabase.getOwnerAccountsBalance(),
+      this.supabase.getUnassignedAccountSummary(),
       this.supabase.getDailyCashClosingSummary(this.selectedSummaryDate()),
       this.supabase.getDailyCashClosings(50),
     ]);
@@ -633,7 +708,11 @@ export class CierreCajaComponent implements OnInit {
     this.loading.set(false);
 
     const firstError =
-      currenciesRes.error ?? balancesRes.error ?? summaryRes.error ?? closingsRes.error;
+      currenciesRes.error ??
+      balancesRes.error ??
+      unassignedRes.error ??
+      summaryRes.error ??
+      closingsRes.error;
     if (firstError) {
       this.errorMessage.set(`No se pudieron cargar los datos de cierre: ${firstError.message}`);
       return;
@@ -642,6 +721,7 @@ export class CierreCajaComponent implements OnInit {
     const currencyList = currenciesRes.data ?? [];
     this.currencies.set(currencyList);
     this.accountBalances.set(balancesRes.data ?? []);
+    this.unassignedSummary.set(unassignedRes.data ?? []);
     this.dailySummary.set(summaryRes.data ?? []);
     this.closingHistory.set(closingsRes.data ?? []);
 

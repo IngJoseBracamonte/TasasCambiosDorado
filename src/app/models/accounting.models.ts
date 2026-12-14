@@ -14,7 +14,13 @@ export type CashCategory =
   | 'PAGO_PAIS'
   | 'P2P_USDT'
   | 'GASTO_BANCARIO'
-  | 'AJUSTE';
+  | 'AJUSTE'
+  | 'SALIDA_JEFE'
+  | 'SALIDA_CONTROL'
+  | 'ENTRADA_JEFE'
+  | 'TRASPASO_CUENTA';
+
+export type CashLedgerCategory = CashCategory;
 
 export type P2pDirection = 'TO_USDT' | 'FROM_USDT';
 
@@ -84,6 +90,7 @@ export interface RemittanceOrder {
   cutoff_id?: string | null;
   origin_account: string;
   destination_account: string;
+  origin_owner_account_id?: string | null;
   bot_quote_mode: BotQuoteMode;
   bot_quote_value: number;
   amount_received_origin: number;
@@ -100,6 +107,7 @@ export interface CreateRemittanceOrderDto {
   voucher_date?: string;
   origin_account: string;
   destination_account: string;
+  origin_owner_account_id?: string | null;
   bot_quote_mode: BotQuoteMode;
   bot_quote_value: number;
   amount_received_origin: number;
@@ -217,6 +225,8 @@ export interface RegisterP2pConversionDto {
   p_currency_amount: number;
   p_usdt_amount: number;
   p_notes?: string | null;
+  p_owner_account_id?: string | null;
+  p_usdt_owner_account_id?: string | null;
 }
 
 export interface RegisterP2pConversionResult {
@@ -234,6 +244,31 @@ export interface RegisterOrderPayoutDto {
   p_bank_fee_account?: string | null;
   p_notes?: string | null;
   p_bank_fee_notes?: string | null;
+  p_owner_account_id?: string | null;
+}
+
+export interface UnassignedAccountSummary {
+  account_code: string;
+  total_inflows: number;
+  total_outflows: number;
+  boss_outflows: number;
+  net_balance: number;
+  movements_count: number;
+}
+
+export interface RegisterInternalAccountTransferDto {
+  p_from_owner_account_id: string;
+  p_to_owner_account_id: string;
+  p_amount: number;
+  p_processed_date?: string;
+  p_notes?: string | null;
+  p_bank_fee_amount?: number;
+}
+
+export interface RegisterInternalAccountTransferResult {
+  out_entry_id: string;
+  in_entry_id: string;
+  bank_fee_entry_id: string | null;
 }
 
 export interface RegisterOrderPayoutResult {
@@ -253,6 +288,7 @@ export interface OrderProfitability {
   cutoff_id?: string | null;
   origin_account: string;
   destination_account: string;
+  origin_owner_account_id?: string | null;
   bot_quote_mode: BotQuoteMode;
   bot_quote_value: number;
   amount_received_origin: number;
@@ -357,7 +393,32 @@ export function getCashCategoryLabel(category: CashCategory): string {
       return 'Gasto bancario';
     case 'AJUSTE':
       return 'Ajuste';
+    case 'SALIDA_JEFE':
+      return 'Salida del Jefe (Sin ganancia)';
+    case 'SALIDA_CONTROL':
+      return 'Salida por Control (Sin ganancia)';
+    case 'ENTRADA_JEFE':
+      return 'Entrada / Fondeo del Jefe (Sin ganancia)';
+    case 'TRASPASO_CUENTA':
+      return 'Traspaso entre Cuentas';
   }
+}
+
+export function getCashEntryTypeLabel(entryType: CashEntryType): string {
+  return entryType === 'INGRESO' ? 'Ingreso' : 'Egreso';
+}
+
+export function isOwnerAccountCompatible(
+  ownerAccountCode: string,
+  targetCurrency: string
+): boolean {
+  if (ownerAccountCode === targetCurrency) {
+    return true;
+  }
+  if (ownerAccountCode === 'USD' && targetCurrency.startsWith('USD-')) {
+    return true;
+  }
+  return false;
 }
 
 export function roundToDecimals(value: number, decimals = 4): number {

@@ -119,7 +119,8 @@ VALUES
   ('EUR',     'Euros (EUR)',                   'MULTIPLY',    1.0000),
   ('USD-USA', 'Dólares USA / Zelle (USD-USA)', 'MULTIPLY',    1.0000),
   ('USD-PER', 'Dólares Perú (USD-PER)',        'MULTIPLY',    1.0400),
-  ('USD-ECU', 'Dólares Ecuador (USD-ECU)',     'MULTIPLY',    1.0000)
+  ('USD-ECU', 'Dólares Ecuador (USD-ECU)',     'MULTIPLY',    1.0000),
+  ('ARS',     'Pesos Argentinos (ARS)',        'DIVIDE',   1200.0000)
 ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE public.binance_accounts ENABLE ROW LEVEL SECURITY;
@@ -270,7 +271,18 @@ CREATE TABLE IF NOT EXISTS public.cash_ledger (
   account_code TEXT NOT NULL REFERENCES public.binance_accounts(code) ON UPDATE CASCADE,
   entry_type TEXT NOT NULL CHECK (entry_type IN ('INGRESO', 'EGRESO')),
   category TEXT NOT NULL CHECK (
-    category IN ('ORDEN_CLIENTE', 'PAGO_VES', 'PAGO_PAIS', 'P2P_USDT', 'GASTO_BANCARIO', 'AJUSTE')
+    category IN (
+      'ORDEN_CLIENTE',
+      'PAGO_VES',
+      'PAGO_PAIS',
+      'P2P_USDT',
+      'GASTO_BANCARIO',
+      'AJUSTE',
+      'SALIDA_JEFE',
+      'SALIDA_CONTROL',
+      'ENTRADA_JEFE',
+      'TRASPASO_CUENTA'
+    )
   ),
   amount NUMERIC(14, 4) NOT NULL CHECK (amount > 0),
   usdt_pair_amount NUMERIC(14, 4),
@@ -283,7 +295,11 @@ CREATE TABLE IF NOT EXISTS public.cash_ledger (
   CONSTRAINT chk_cash_ledger_bank_fee_egreso
     CHECK (category <> 'GASTO_BANCARIO' OR entry_type = 'EGRESO'),
   CONSTRAINT chk_cash_ledger_payout_egreso
-    CHECK (category NOT IN ('PAGO_VES', 'PAGO_PAIS') OR (entry_type = 'EGRESO' AND order_id IS NOT NULL))
+    CHECK (category NOT IN ('PAGO_VES', 'PAGO_PAIS') OR (entry_type = 'EGRESO' AND order_id IS NOT NULL)),
+  CONSTRAINT chk_cash_ledger_salidas_egreso
+    CHECK (category NOT IN ('SALIDA_JEFE', 'SALIDA_CONTROL') OR entry_type = 'EGRESO'),
+  CONSTRAINT chk_cash_ledger_entrada_jefe_ingreso
+    CHECK (category <> 'ENTRADA_JEFE' OR entry_type = 'INGRESO')
 );
 
 CREATE INDEX IF NOT EXISTS idx_cash_ledger_date_cutoff
@@ -638,6 +654,8 @@ END;
 $$;
 
 -- 8.2 RPC Transaccional: Registro atómico de conversión P2P (Moneda <-> USDT)
+DROP FUNCTION IF EXISTS public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT);
+
 CREATE OR REPLACE FUNCTION public.register_p2p_conversion(
   p_operation_date DATE,
   p_cutoff_period DATE,
@@ -645,7 +663,9 @@ CREATE OR REPLACE FUNCTION public.register_p2p_conversion(
   p_direction TEXT,
   p_currency_amount NUMERIC(14, 4),
   p_usdt_amount NUMERIC(14, 4),
-  p_notes TEXT DEFAULT NULL
+  p_notes TEXT DEFAULT NULL,
+  p_owner_account_id UUID DEFAULT NULL,
+  p_usdt_owner_account_id UUID DEFAULT NULL
 )
 RETURNS TABLE (
   currency_entry_id UUID,
@@ -662,6 +682,8 @@ DECLARE
   v_usdt_entry_type TEXT;
   v_currency_id UUID;
   v_usdt_id UUID;
+  v_owner_code TEXT;
+  v_usdt_owner_code TEXT;
 BEGIN
   v_role := public.current_user_role();
   IF v_role NOT IN ('admin', 'operador_control') THEN
@@ -684,6 +706,41 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
 
+  IF p_owner_account_id IS NOT NULL THEN
+    SELECT oa.account_code INTO v_owner_code
+    FROM public.owner_accounts oa
+    WHERE oa.id = p_owner_account_id;
+
+    IF v_owner_code IS NULL THEN
+      RAISE EXCEPTION 'Cuenta por dueño no encontrada (p_owner_account_id=%).', p_owner_account_id
+        USING ERRCODE = 'no_data_found';
+    END IF;
+
+    IF v_owner_code <> p_currency_account
+       AND NOT (v_owner_code = 'USD' AND p_currency_account LIKE 'USD-%') THEN
+      RAISE EXCEPTION 'La cuenta por dueño (%) pertenece a % y no coincide con %.',
+        p_owner_account_id, v_owner_code, p_currency_account
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF p_usdt_owner_account_id IS NOT NULL THEN
+    SELECT oa.account_code INTO v_usdt_owner_code
+    FROM public.owner_accounts oa
+    WHERE oa.id = p_usdt_owner_account_id;
+
+    IF v_usdt_owner_code IS NULL THEN
+      RAISE EXCEPTION 'Cuenta USDT por dueño no encontrada (p_usdt_owner_account_id=%).', p_usdt_owner_account_id
+        USING ERRCODE = 'no_data_found';
+    END IF;
+
+    IF v_usdt_owner_code <> 'USDT' THEN
+      RAISE EXCEPTION 'La cuenta destino/origen USDT (%) pertenece a % y debe ser USDT.',
+        p_usdt_owner_account_id, v_usdt_owner_code
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
   IF p_direction = 'TO_USDT' THEN
     v_currency_entry_type := 'EGRESO';
     v_usdt_entry_type := 'INGRESO';
@@ -696,6 +753,7 @@ BEGIN
     operation_date,
     cutoff_period,
     account_code,
+    owner_account_id,
     entry_type,
     category,
     amount,
@@ -706,6 +764,7 @@ BEGIN
     p_operation_date,
     p_cutoff_period,
     p_currency_account,
+    p_owner_account_id,
     v_currency_entry_type,
     'P2P_USDT',
     p_currency_amount,
@@ -719,6 +778,7 @@ BEGIN
     operation_date,
     cutoff_period,
     account_code,
+    owner_account_id,
     entry_type,
     category,
     amount,
@@ -729,6 +789,7 @@ BEGIN
     p_operation_date,
     p_cutoff_period,
     'USDT',
+    p_usdt_owner_account_id,
     v_usdt_entry_type,
     'P2P_USDT',
     p_usdt_amount,
@@ -747,6 +808,8 @@ END;
 $$;
 
 -- 8.3 RPC Transaccional: Pago de orden + gasto bancario explícito opcional (sin autocalcular)
+DROP FUNCTION IF EXISTS public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT);
+
 CREATE OR REPLACE FUNCTION public.register_order_payout(
   p_order_id UUID,
   p_payout_amount NUMERIC(14, 4),
@@ -755,7 +818,8 @@ CREATE OR REPLACE FUNCTION public.register_order_payout(
   p_bank_fee_amount NUMERIC(14, 4) DEFAULT 0,
   p_bank_fee_account TEXT DEFAULT NULL,
   p_notes TEXT DEFAULT NULL,
-  p_bank_fee_notes TEXT DEFAULT NULL
+  p_bank_fee_notes TEXT DEFAULT NULL,
+  p_owner_account_id UUID DEFAULT NULL
 )
 RETURNS TABLE (
   payout_entry_id UUID,
@@ -777,6 +841,7 @@ DECLARE
   v_fee_id UUID;
   v_status TEXT;
   v_total_paid NUMERIC(14, 4);
+  v_owner_code TEXT;
 BEGIN
   v_role := public.current_user_role();
 
@@ -822,6 +887,24 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 
+  IF p_owner_account_id IS NOT NULL THEN
+    SELECT oa.account_code INTO v_owner_code
+    FROM public.owner_accounts oa
+    WHERE oa.id = p_owner_account_id;
+
+    IF v_owner_code IS NULL THEN
+      RAISE EXCEPTION 'Cuenta pagadora por dueño no encontrada (p_owner_account_id=%).', p_owner_account_id
+        USING ERRCODE = 'no_data_found';
+    END IF;
+
+    IF v_owner_code <> v_order.destination_account
+       AND NOT (v_owner_code = 'USD' AND v_order.destination_account LIKE 'USD-%') THEN
+      RAISE EXCEPTION 'La cuenta pagadora (%) pertenece a % y no coincide con la moneda destino (%).',
+        p_owner_account_id, v_owner_code, v_order.destination_account
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
   v_category := CASE WHEN v_order.destination_account = 'VES' THEN 'PAGO_VES' ELSE 'PAGO_PAIS' END;
   v_cutoff := COALESCE(p_cutoff_period, v_order.cutoff_period);
   v_fee_account := COALESCE(p_bank_fee_account, v_order.destination_account);
@@ -830,6 +913,7 @@ BEGIN
     operation_date,
     cutoff_period,
     account_code,
+    owner_account_id,
     entry_type,
     category,
     amount,
@@ -840,6 +924,7 @@ BEGIN
     p_operation_date,
     v_cutoff,
     v_order.destination_account,
+    p_owner_account_id,
     'EGRESO',
     v_category,
     p_payout_amount,
@@ -854,6 +939,7 @@ BEGIN
       operation_date,
       cutoff_period,
       account_code,
+      owner_account_id,
       entry_type,
       category,
       amount,
@@ -864,6 +950,7 @@ BEGIN
       p_operation_date,
       v_cutoff,
       v_fee_account,
+      p_owner_account_id,
       'EGRESO',
       'GASTO_BANCARIO',
       p_bank_fee_amount,
@@ -898,11 +985,11 @@ GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated;
 REVOKE ALL ON FUNCTION public.get_effective_usdt_rate(TEXT, DATE) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_effective_usdt_rate(TEXT, DATE) TO authenticated;
 
-REVOKE ALL ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, UUID, UUID) TO authenticated;
 
-REVOKE ALL ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT, UUID) TO authenticated;
 
 -- ============================================================================
 -- 9. VISTAS DE INGENIERÍA INVERSA Y UTILIDAD NETA (EXCLUSIVAS PARA ADMIN)
@@ -1250,8 +1337,8 @@ REVOKE EXECUTE ON FUNCTION public.fn_audit_log_changes() FROM PUBLIC, anon, auth
 -- Asegurar revocación explícita de anon en funciones RPC / helper
 REVOKE EXECUTE ON FUNCTION public.current_user_role() FROM PUBLIC, anon;
 REVOKE EXECUTE ON FUNCTION public.get_effective_usdt_rate(TEXT, DATE) FROM PUBLIC, anon;
-REVOKE EXECUTE ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT) FROM PUBLIC, anon;
-REVOKE EXECUTE ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.register_p2p_conversion(DATE, DATE, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, UUID, UUID) FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION public.register_order_payout(UUID, NUMERIC, DATE, DATE, NUMERIC, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon;
 
 -- ============================================================================
 -- 11. TRES FECHAS, HUELLA INMUTABLE Y CORTES REALES (Feature 03)
@@ -1351,7 +1438,28 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  v_owner_account_code TEXT;
 BEGIN
+  IF NEW.origin_owner_account_id IS NOT NULL THEN
+    SELECT oa.account_code
+    INTO v_owner_account_code
+    FROM public.owner_accounts oa
+    WHERE oa.id = NEW.origin_owner_account_id;
+
+    IF v_owner_account_code IS NULL THEN
+      RAISE EXCEPTION 'Cuenta receptora por dueño no encontrada (origin_owner_account_id=%).', NEW.origin_owner_account_id
+        USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    IF v_owner_account_code <> NEW.origin_account
+       AND NOT (v_owner_account_code = 'USD' AND NEW.origin_account LIKE 'USD-%') THEN
+      RAISE EXCEPTION 'La cuenta receptora (%) pertenece a la moneda % y no coincide con la moneda origen de la orden (%).',
+        NEW.origin_owner_account_id, v_owner_account_code, NEW.origin_account
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
   INSERT INTO public.cash_ledger (
     operation_date,
     cutoff_period,
@@ -1361,6 +1469,7 @@ BEGIN
     entered_by,
     cutoff_id,
     account_code,
+    owner_account_id,
     entry_type,
     category,
     amount,
@@ -1376,6 +1485,7 @@ BEGIN
     NEW.entered_by,
     NEW.cutoff_id,
     NEW.origin_account,
+    NEW.origin_owner_account_id,
     'INGRESO',
     'ORDEN_CLIENTE',
     NEW.amount_received_origin,
@@ -1612,3 +1722,209 @@ REVOKE ALL ON FUNCTION public.close_cutoff(UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.close_cutoff(UUID, TEXT) TO authenticated;
 REVOKE ALL ON FUNCTION public.reopen_cutoff(UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reopen_cutoff(UUID, TEXT) TO authenticated;
+
+-- ============================================================================
+-- 12. CUENTAS POR DUEÑO EN ÓRDENES/PAGOS/P2P, SALIDAS JEFE/CONTROL Y TRASPASOS (Feature 04)
+-- ============================================================================
+
+ALTER TABLE public.remittance_orders
+  ADD COLUMN IF NOT EXISTS origin_owner_account_id UUID REFERENCES public.owner_accounts(id) ON DELETE RESTRICT;
+
+CREATE INDEX IF NOT EXISTS idx_remittance_orders_origin_owner_account
+  ON public.remittance_orders (origin_owner_account_id);
+
+CREATE OR REPLACE FUNCTION public.register_internal_account_transfer(
+  p_from_owner_account_id UUID,
+  p_to_owner_account_id UUID,
+  p_amount NUMERIC(14, 4),
+  p_processed_date DATE DEFAULT CURRENT_DATE,
+  p_notes TEXT DEFAULT NULL,
+  p_bank_fee_amount NUMERIC(14, 4) DEFAULT 0
+)
+RETURNS TABLE (
+  out_entry_id UUID,
+  in_entry_id UUID,
+  bank_fee_entry_id UUID
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_role TEXT;
+  v_from_acc public.owner_accounts%ROWTYPE;
+  v_to_acc public.owner_accounts%ROWTYPE;
+  v_date DATE;
+  v_cutoff DATE;
+  v_out_id UUID;
+  v_in_id UUID;
+  v_fee_id UUID;
+BEGIN
+  v_role := public.current_user_role();
+  IF v_role NOT IN ('admin', 'operador_control') THEN
+    RAISE EXCEPTION 'Permiso denegado: solo admin u operador_control pueden registrar traspasos internos.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  IF p_from_owner_account_id IS NULL OR p_to_owner_account_id IS NULL THEN
+    RAISE EXCEPTION 'Debe especificar cuenta origen y cuenta destino.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_from_owner_account_id = p_to_owner_account_id THEN
+    RAISE EXCEPTION 'La cuenta origen y destino del traspaso deben ser distintas.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_amount IS NULL OR p_amount <= 0 THEN
+    RAISE EXCEPTION 'El monto del traspaso debe ser mayor que cero.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF COALESCE(p_bank_fee_amount, 0) < 0 THEN
+    RAISE EXCEPTION 'p_bank_fee_amount no puede ser negativo.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  SELECT * INTO v_from_acc FROM public.owner_accounts WHERE id = p_from_owner_account_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Cuenta origen no encontrada (%).', p_from_owner_account_id
+      USING ERRCODE = 'no_data_found';
+  END IF;
+
+  SELECT * INTO v_to_acc FROM public.owner_accounts WHERE id = p_to_owner_account_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Cuenta destino no encontrada (%).', p_to_owner_account_id
+      USING ERRCODE = 'no_data_found';
+  END IF;
+
+  IF v_from_acc.account_code <> v_to_acc.account_code THEN
+    RAISE EXCEPTION 'El traspaso interno requiere la misma moneda: origen=% vs destino=%.',
+      v_from_acc.account_code, v_to_acc.account_code
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  v_date := COALESCE(p_processed_date, CURRENT_DATE);
+  v_cutoff := DATE_TRUNC('month', v_date)::DATE;
+
+  INSERT INTO public.cash_ledger (
+    operation_date,
+    cutoff_period,
+    voucher_date,
+    processed_date,
+    entered_by,
+    account_code,
+    owner_account_id,
+    entry_type,
+    category,
+    amount,
+    notes,
+    created_by
+  ) VALUES (
+    v_date,
+    v_cutoff,
+    v_date,
+    v_date,
+    auth.uid(),
+    v_from_acc.account_code,
+    p_from_owner_account_id,
+    'EGRESO',
+    'TRASPASO_CUENTA',
+    p_amount,
+    COALESCE(p_notes, format('Traspaso hacia %s (%s)', v_to_acc.account_name, v_to_acc.owner_name)),
+    auth.uid()
+  )
+  RETURNING id INTO v_out_id;
+
+  INSERT INTO public.cash_ledger (
+    operation_date,
+    cutoff_period,
+    voucher_date,
+    processed_date,
+    entered_by,
+    account_code,
+    owner_account_id,
+    entry_type,
+    category,
+    amount,
+    notes,
+    created_by
+  ) VALUES (
+    v_date,
+    v_cutoff,
+    v_date,
+    v_date,
+    auth.uid(),
+    v_to_acc.account_code,
+    p_to_owner_account_id,
+    'INGRESO',
+    'TRASPASO_CUENTA',
+    p_amount,
+    COALESCE(p_notes, format('Traspaso desde %s (%s)', v_from_acc.account_name, v_from_acc.owner_name)),
+    auth.uid()
+  )
+  RETURNING id INTO v_in_id;
+
+  IF COALESCE(p_bank_fee_amount, 0) > 0 THEN
+    INSERT INTO public.cash_ledger (
+      operation_date,
+      cutoff_period,
+      voucher_date,
+      processed_date,
+      entered_by,
+      account_code,
+      owner_account_id,
+      entry_type,
+      category,
+      amount,
+      notes,
+      created_by
+    ) VALUES (
+      v_date,
+      v_cutoff,
+      v_date,
+      v_date,
+      auth.uid(),
+      v_from_acc.account_code,
+      p_from_owner_account_id,
+      'EGRESO',
+      'GASTO_BANCARIO',
+      p_bank_fee_amount,
+      COALESCE(p_notes, format('Comisión bancaria por traspaso hacia %s', v_to_acc.account_name)),
+      auth.uid()
+    )
+    RETURNING id INTO v_fee_id;
+  END IF;
+
+  RETURN QUERY
+  SELECT v_out_id, v_in_id, v_fee_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.register_internal_account_transfer(UUID, UUID, NUMERIC, DATE, TEXT, NUMERIC) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.register_internal_account_transfer(UUID, UUID, NUMERIC, DATE, TEXT, NUMERIC) TO authenticated;
+
+CREATE OR REPLACE VIEW public.v_unassigned_account_summary
+WITH (security_invoker = true)
+AS
+SELECT
+  cl.account_code,
+  ROUND(COALESCE(SUM(cl.amount) FILTER (WHERE cl.entry_type = 'INGRESO'), 0), 4) AS total_inflows,
+  ROUND(COALESCE(SUM(cl.amount) FILTER (WHERE cl.entry_type = 'EGRESO'), 0), 4) AS total_outflows,
+  ROUND(
+    COALESCE(SUM(cl.amount) FILTER (WHERE cl.entry_type = 'EGRESO' AND cl.category = 'SALIDA_JEFE'), 0),
+    4
+  ) AS boss_outflows,
+  ROUND(
+    COALESCE(SUM(cl.amount) FILTER (WHERE cl.entry_type = 'INGRESO'), 0)
+    - COALESCE(SUM(cl.amount) FILTER (WHERE cl.entry_type = 'EGRESO'), 0),
+    4
+  ) AS net_balance,
+  COUNT(cl.id)::INTEGER AS movements_count
+FROM public.cash_ledger cl
+WHERE cl.owner_account_id IS NULL
+  AND public.current_user_role() IN ('admin', 'operador_control')
+GROUP BY cl.account_code;
+
+REVOKE ALL ON public.v_unassigned_account_summary FROM PUBLIC, anon;
+GRANT SELECT ON public.v_unassigned_account_summary TO authenticated;
