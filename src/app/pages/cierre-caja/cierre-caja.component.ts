@@ -712,31 +712,31 @@ export class CierreCajaComponent implements OnInit {
       Dueño: b.owner_name,
       Moneda: b.account_code,
       'Balance Actual': b.current_balance,
-      Movimientos: b.total_movements,
+      Movimientos: b.movements_count,
     }));
 
     const sinDuenoJefe = this.unassignedSummary().map((u) => ({
       Moneda: u.account_code,
-      Ingresos: u.total_ingresos,
-      Egresos: u.total_egresos,
-      'Salidas del Jefe': u.total_salidas_jefe,
+      Ingresos: u.total_inflows,
+      Egresos: u.total_outflows,
+      'Salidas del Jefe': u.boss_outflows,
       'Balance Neto': u.net_balance,
-      Movimientos: u.total_movements,
+      Movimientos: u.movements_count,
     }));
 
     const resumenDiario = this.dailySummary().map((d) => ({
       Moneda: d.account_code,
-      Ingresos: d.total_ingresos,
-      Egresos: d.total_egresos,
-      'Gastos Bancarios': d.total_gastos_bancarios,
-      'Balance Neto del día': d.net_balance,
+      Ingresos: d.total_inflows,
+      Egresos: d.total_outflows,
+      'Gastos Bancarios': d.bank_fees,
+      'Balance Neto del día': d.net_day_balance,
     }));
 
     const arqueosGuardados = this.closingHistory().map((c) => ({
       Fecha: c.closing_date,
       Moneda: c.account_code,
       Esperado: c.expected_balance,
-      'Físico Contado': c.physical_count,
+      'Físico Contado': c.counted_balance,
       Diferencia: c.difference,
       Notas: c.notes ?? '',
     }));
