@@ -1922,11 +1922,10 @@ export class CajaComponent implements OnInit {
   }
 
   isEntryInClosedCutoff(entry: CashLedgerEntry): boolean {
-    if (!entry.cutoff_id) {
+    if (!entry.cutoff_id || this.openCutoffs().length === 0) {
       return false;
     }
-    const cutoff = this.cutoffs().find((c) => c.id === entry.cutoff_id);
-    return cutoff?.status === 'CERRADO';
+    return !this.openCutoffs().some((c) => c.id === entry.cutoff_id);
   }
 
   openEditModal(entry: CashLedgerEntry): void {
