@@ -726,9 +726,9 @@ export class CierreCajaComponent implements OnInit {
 
     const resumenDiario = this.dailySummary().map((d) => ({
       Moneda: d.account_code,
-      Ingresos: d.total_inflows,
-      Egresos: d.total_outflows,
-      'Gastos Bancarios': d.bank_fees,
+      Ingresos: d.total_ingresos,
+      Egresos: d.total_egresos,
+      'Gastos Bancarios': d.total_bank_fees,
       'Balance Neto del día': d.net_day_balance,
     }));
 
@@ -736,7 +736,7 @@ export class CierreCajaComponent implements OnInit {
       Fecha: c.closing_date,
       Moneda: c.account_code,
       Esperado: c.expected_balance,
-      'Físico Contado': c.counted_balance,
+      'Físico Contado': c.actual_balance,
       Diferencia: c.difference,
       Notas: c.notes ?? '',
     }));
