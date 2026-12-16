@@ -4,7 +4,19 @@ export type VesOperation = 'MULTIPLY' | 'DIVIDE';
 
 export type BotQuoteMode = 'RATE' | 'FIXED_FEE' | 'PERCENTAGE';
 
+export type CalculationMode = 'NORMAL' | 'INVERSE';
+
+export type BsOutflowCategory =
+  | 'RECARGA_SALDO'
+  | 'DELIVERY'
+  | 'PAGO_SUELDO_BS'
+  | 'DIFERENCIA_AVANCE'
+  | 'PRESTAMO'
+  | 'PAGO_SOLICITADO';
+
 export type OrderStatus = 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+
+export type ReceivableStatus = 'NOT_APPLICABLE' | 'PENDING' | 'COLLECTED';
 
 export type CashEntryType = 'INGRESO' | 'EGRESO';
 
@@ -18,7 +30,8 @@ export type CashCategory =
   | 'SALIDA_JEFE'
   | 'SALIDA_CONTROL'
   | 'ENTRADA_JEFE'
-  | 'TRASPASO_CUENTA';
+  | 'TRASPASO_CUENTA'
+  | BsOutflowCategory;
 
 export type CashLedgerCategory = CashCategory;
 
@@ -131,6 +144,8 @@ export interface RemittanceOrder {
   origin_owner_account_id?: string | null;
   bot_quote_mode: BotQuoteMode;
   bot_quote_value: number;
+  calculation_mode: CalculationMode;
+  receivable_status: ReceivableStatus;
   amount_received_origin: number;
   amount_to_deliver_dest: number;
   status: OrderStatus;
@@ -273,6 +288,57 @@ export interface RegisterP2pConversionResult {
   implied_usdt_rate: number;
 }
 
+export interface RegisterBsOutflowDto {
+  p_operation_date: string;
+  p_cutoff_period: string;
+  p_category: BsOutflowCategory;
+  p_amount: number;
+  p_owner_account_id: string | null;
+  p_notes: string;
+}
+
+export interface RegisterBsOutflowResult {
+  entry_id: string;
+}
+
+export interface RegisterControlRemittanceDto {
+  p_operation_date: string;
+  p_cutoff_period: string;
+  p_voucher_date: string;
+  p_origin_account: string;
+  p_destination_account: string;
+  p_origin_owner_account_id: string | null;
+  p_bot_quote_mode: 'RATE';
+  p_bot_quote_value: number;
+  p_calculation_mode: CalculationMode;
+  p_amount_received_origin: number | null;
+  p_amount_to_deliver_dest: number | null;
+  p_notes: string | null;
+}
+
+export interface RegisterControlRemittanceResult {
+  order_id: string;
+  amount_received_origin: number;
+  amount_to_deliver_dest: number;
+  calculation_mode: CalculationMode;
+  receivable_status: ReceivableStatus;
+}
+
+export interface RegisterControlReceivableCollectionDto {
+  p_order_id: string;
+  p_operation_date: string;
+  p_cutoff_period: string;
+  p_voucher_date: string;
+  p_owner_account_id?: string | null;
+  p_notes?: string | null;
+}
+
+export interface RegisterControlReceivableCollectionResult {
+  order_id: string;
+  collection_entry_id: string;
+  receivable_status: 'COLLECTED';
+}
+
 export interface RegisterOrderPayoutDto {
   p_order_id: string;
   p_payout_amount: number;
@@ -353,6 +419,7 @@ export interface DailyNetProfit {
   volume_usdt: number;
   gross_profit_usdt: number;
   total_bank_fees_usdt: number;
+  total_operating_expenses_usdt: number;
   net_profit_usdt: number;
   net_margin_pct: number;
 }
@@ -476,6 +543,18 @@ export function getCashCategoryLabel(category: CashCategory): string {
       return 'Entrada / Fondeo del Jefe (Sin ganancia)';
     case 'TRASPASO_CUENTA':
       return 'Traspaso entre Cuentas';
+    case 'RECARGA_SALDO':
+      return 'Recarga de saldo';
+    case 'DELIVERY':
+      return 'Delivery';
+    case 'PAGO_SUELDO_BS':
+      return 'Pago de sueldo en Bs';
+    case 'DIFERENCIA_AVANCE':
+      return 'Diferencia de avance';
+    case 'PRESTAMO':
+      return 'Préstamo';
+    case 'PAGO_SOLICITADO':
+      return 'Pago solicitado';
   }
 }
 
@@ -531,6 +610,40 @@ export function calculatePreviewDeliveryAmount(
   }
 
   return roundToDecimals(amountReceivedOrigin * botQuoteValue, 4);
+}
+
+export function calculateRemittanceAmount(
+  amount: number,
+  calculationMode: CalculationMode,
+  botQuoteValue: number,
+  originVesOperation: VesOperation,
+  destinationAccount: string
+): number | null {
+  if (
+    !Number.isFinite(amount) ||
+    !Number.isFinite(botQuoteValue) ||
+    amount <= 0 ||
+    botQuoteValue <= 0 ||
+    (calculationMode === 'INVERSE' && destinationAccount !== 'VES')
+  ) {
+    return null;
+  }
+
+  const divideForVesDestination =
+    destinationAccount === 'VES' && originVesOperation === 'DIVIDE';
+  const result =
+    calculationMode === 'NORMAL'
+      ? divideForVesDestination
+        ? amount / botQuoteValue
+        : amount * botQuoteValue
+      : divideForVesDestination
+        ? amount * botQuoteValue
+        : amount / botQuoteValue;
+
+  if (!Number.isFinite(result)) {
+    return null;
+  }
+  return roundToDecimals(result, 4);
 }
 
 export function calculateClosingDifferencePreview(

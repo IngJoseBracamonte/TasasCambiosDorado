@@ -25,8 +25,8 @@ const ACTION_LABELS: Record<string, string> = {
 
 const FIELD_LABELS: Array<{ key: string; label: string }> = [
   { key: 'amount', label: 'Monto' },
-  { key: 'amount_received_origin', label: 'Monto Recibido' },
-  { key: 'amount_to_deliver_dest', label: 'Monto a Entregar' },
+  { key: 'amount_received_origin', label: 'Monto origen (recibido / por cobrar)' },
+  { key: 'amount_to_deliver_dest', label: 'Monto destino / Bs enviados' },
   { key: 'manual_usdt_rate', label: 'Tasa Base' },
   { key: 'bs_rate', label: 'Tasa Bs' },
   { key: 'rate_date', label: 'Fecha Tasa' },

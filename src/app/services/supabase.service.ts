@@ -5,7 +5,9 @@ import {
   AuditLog,
   BinanceAccount,
   CashCategory,
+  CashEntryType,
   CashLedgerEntry,
+  CalculationMode,
   CreateCashEntryDto,
   CreateCutoffDto,
   CreateDailyCashClosingDto,
@@ -19,6 +21,7 @@ import {
   HumanizedAuditLog,
   OrderProfitability,
   OrderStatus,
+  ReceivableStatus,
   OwnerAccount,
   OwnerAccountBalance,
   Profile,
@@ -32,6 +35,12 @@ import {
   RegisterOrderPayoutResult,
   RegisterP2pConversionDto,
   RegisterP2pConversionResult,
+  RegisterBsOutflowDto,
+  RegisterBsOutflowResult,
+  RegisterControlRemittanceDto,
+  RegisterControlRemittanceResult,
+  RegisterControlReceivableCollectionDto,
+  RegisterControlReceivableCollectionResult,
   RemittanceOrder,
   UnassignedAccountSummary,
 } from '../models/accounting.models';
@@ -45,6 +54,8 @@ export interface OrdersFilter {
   destinationAccount?: string;
   excludeDestinationAccount?: string;
   statuses?: OrderStatus[];
+  calculationMode?: CalculationMode;
+  receivableStatus?: ReceivableStatus;
   onlyUnassigned?: boolean;
   limit?: number;
 }
@@ -52,7 +63,10 @@ export interface OrdersFilter {
 export interface CashLedgerFilter {
   accountCode?: string;
   ownerAccountId?: string;
+  entryType?: CashEntryType;
   onlyUnassigned?: boolean;
+  onlyUnassignedCutoff?: boolean;
+  onlyStandalone?: boolean;
   orderIds?: string[];
   categories?: CashCategory[];
   limit?: number;
@@ -170,7 +184,7 @@ export class SupabaseService {
     let query = this.supabase
       .from('remittance_orders')
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, origin_owner_account_id, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, origin_owner_account_id, bot_quote_mode, bot_quote_value, calculation_mode, receivable_status, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -186,6 +200,14 @@ export class SupabaseService {
 
     if (filters.statuses && filters.statuses.length > 0) {
       query = query.in('status', filters.statuses);
+    }
+
+    if (filters.calculationMode) {
+      query = query.eq('calculation_mode', filters.calculationMode);
+    }
+
+    if (filters.receivableStatus) {
+      query = query.eq('receivable_status', filters.receivableStatus);
     }
 
     if (filters.onlyUnassigned) {
@@ -213,7 +235,7 @@ export class SupabaseService {
         notes: dto.notes ?? null,
       })
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, origin_owner_account_id, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, origin_owner_account_id, bot_quote_mode, bot_quote_value, calculation_mode, receivable_status, amount_received_origin, amount_to_deliver_dest, status, notes, created_by, created_at'
       )
       .single();
 
@@ -234,10 +256,22 @@ export class SupabaseService {
       query = query.eq('account_code', filters.accountCode);
     }
 
+    if (filters.entryType) {
+      query = query.eq('entry_type', filters.entryType);
+    }
+
     if (filters.onlyUnassigned) {
       query = query.is('owner_account_id', null);
     } else if (filters.ownerAccountId) {
       query = query.eq('owner_account_id', filters.ownerAccountId);
+    }
+
+    if (filters.onlyUnassignedCutoff) {
+      query = query.is('cutoff_id', null);
+    }
+
+    if (filters.onlyStandalone) {
+      query = query.is('order_id', null);
     }
 
     if (filters.orderIds && filters.orderIds.length > 0) {
@@ -418,6 +452,68 @@ export class SupabaseService {
     return { data: rows && rows.length > 0 ? rows[0] : null, error };
   }
 
+  async registerBsOutflow(
+    dto: RegisterBsOutflowDto
+  ): Promise<QueryResult<RegisterBsOutflowResult>> {
+    const { data, error } = await this.supabase.rpc('register_bs_outflow', {
+      p_operation_date: dto.p_operation_date,
+      p_cutoff_period: dto.p_cutoff_period,
+      p_category: dto.p_category,
+      p_amount: dto.p_amount,
+      p_owner_account_id: dto.p_owner_account_id,
+      p_notes: dto.p_notes,
+    });
+
+    const result = data as RegisterBsOutflowResult | RegisterBsOutflowResult[] | null;
+    return { data: Array.isArray(result) ? result[0] ?? null : result, error };
+  }
+
+  async registerControlRemittance(
+    dto: RegisterControlRemittanceDto
+  ): Promise<QueryResult<RegisterControlRemittanceResult>> {
+    const { data, error } = await this.supabase.rpc('register_control_remittance', {
+      p_operation_date: dto.p_operation_date,
+      p_cutoff_period: dto.p_cutoff_period,
+      p_voucher_date: dto.p_voucher_date,
+      p_origin_account: dto.p_origin_account,
+      p_destination_account: dto.p_destination_account,
+      p_origin_owner_account_id: dto.p_origin_owner_account_id,
+      p_bot_quote_mode: dto.p_bot_quote_mode,
+      p_bot_quote_value: dto.p_bot_quote_value,
+      p_calculation_mode: dto.p_calculation_mode,
+      p_amount_received_origin: dto.p_amount_received_origin,
+      p_amount_to_deliver_dest: dto.p_amount_to_deliver_dest,
+      p_notes: dto.p_notes,
+    });
+
+    const result =
+      data as RegisterControlRemittanceResult | RegisterControlRemittanceResult[] | null;
+    return { data: Array.isArray(result) ? result[0] ?? null : result, error };
+  }
+
+  async registerControlReceivableCollection(
+    dto: RegisterControlReceivableCollectionDto
+  ): Promise<QueryResult<RegisterControlReceivableCollectionResult>> {
+    const { data, error } = await this.supabase.rpc(
+      'register_control_receivable_collection',
+      {
+        p_order_id: dto.p_order_id,
+        p_operation_date: dto.p_operation_date,
+        p_cutoff_period: dto.p_cutoff_period,
+        p_voucher_date: dto.p_voucher_date,
+        p_owner_account_id: dto.p_owner_account_id ?? null,
+        p_notes: dto.p_notes ?? null,
+      }
+    );
+
+    const result =
+      data as
+        | RegisterControlReceivableCollectionResult
+        | RegisterControlReceivableCollectionResult[]
+        | null;
+    return { data: Array.isArray(result) ? result[0] ?? null : result, error };
+  }
+
   async registerInternalAccountTransfer(
     dto: RegisterInternalAccountTransferDto
   ): Promise<QueryResult<RegisterInternalAccountTransferResult>> {
@@ -451,7 +547,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('v_daily_net_profit')
       .select(
-        'operation_date, cutoff_period, processed_date, orders_count, volume_usdt, gross_profit_usdt, total_bank_fees_usdt, net_profit_usdt, net_margin_pct'
+        'operation_date, cutoff_period, processed_date, orders_count, volume_usdt, gross_profit_usdt, total_bank_fees_usdt, total_operating_expenses_usdt, net_profit_usdt, net_margin_pct'
       )
       .order('operation_date', { ascending: false })
       .limit(100);
@@ -497,6 +593,18 @@ export class SupabaseService {
       p_cutoff_id: cutoffId,
       p_order_ids: orderIds,
       p_notes: notes ?? null,
+    });
+
+    return { data: (data as number | null) ?? null, error };
+  }
+
+  async assignOperatingExpensesToCutoff(
+    cutoffId: string,
+    cashLedgerIds: string[]
+  ): Promise<QueryResult<number>> {
+    const { data, error } = await this.supabase.rpc('assign_operating_expenses_to_cutoff', {
+      p_cutoff_id: cutoffId,
+      p_cash_ledger_ids: cashLedgerIds,
     });
 
     return { data: (data as number | null) ?? null, error };

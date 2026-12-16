@@ -3,6 +3,8 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   CashLedgerEntry,
+  BsOutflowCategory,
+  getCashCategoryLabel,
   getCurrentCutoffPeriod,
   getOrderStatusLabel,
   getTodayIsoDate,
@@ -292,6 +294,134 @@ interface VesOrderQueueItem {
           }
         </div>
       </div>
+
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-4">
+        <div>
+          <h2 class="text-lg font-semibold text-slate-800">Registrar Salida en Bs</h2>
+          <p class="text-sm text-slate-500">
+            Registra gastos, préstamos o pagos solicitados sin alterar el flujo de pagos de órdenes.
+          </p>
+        </div>
+
+        <form (ngSubmit)="submitOutflow()" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label for="outflow-category" class="block text-sm font-medium text-slate-700 mb-1">
+              Categoría
+            </label>
+            <select
+              id="outflow-category"
+              [ngModel]="outflowCategory()"
+              (ngModelChange)="outflowCategory.set($event)"
+              name="outflowCategory"
+              required
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              @for (category of outflowCategories; track category) {
+                <option [value]="category">{{ getCashCategoryLabel(category) }}</option>
+              }
+            </select>
+          </div>
+
+          <div>
+            <label for="outflow-amount" class="block text-sm font-medium text-slate-700 mb-1">
+              Monto de salida (VES)
+            </label>
+            <input
+              id="outflow-amount"
+              type="number"
+              step="0.0001"
+              min="0.0001"
+              [ngModel]="outflowAmount()"
+              (ngModelChange)="outflowAmount.set(+$event)"
+              name="outflowAmount"
+              required
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label for="outflow-owner" class="block text-sm font-medium text-slate-700 mb-1">
+              Cuenta VES
+            </label>
+            <select
+              id="outflow-owner"
+              [ngModel]="outflowOwnerAccountId()"
+              (ngModelChange)="outflowOwnerAccountId.set($event)"
+              name="outflowOwnerAccountId"
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              <option value="">Sin Dueño (Fondos Jefe / Externo)</option>
+              @for (oa of vesOwnerAccounts(); track oa.id) {
+                <option [value]="oa.id">
+                  {{ oa.account_name }} — {{ oa.owner_name }} (VES)
+                </option>
+              }
+            </select>
+          </div>
+
+          <div>
+            <label for="outflow-date" class="block text-sm font-medium text-slate-700 mb-1">
+              Fecha de operación
+            </label>
+            <input
+              id="outflow-date"
+              type="date"
+              [ngModel]="outflowDate()"
+              (ngModelChange)="outflowDate.set($event)"
+              name="outflowDate"
+              required
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label for="outflow-cutoff" class="block text-sm font-medium text-slate-700 mb-1">
+              Corte
+            </label>
+            <input
+              id="outflow-cutoff"
+              type="date"
+              [ngModel]="outflowCutoff()"
+              (ngModelChange)="outflowCutoff.set($event)"
+              name="outflowCutoff"
+              required
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label for="outflow-notes" class="block text-sm font-medium text-slate-700 mb-1">
+              Nota / concepto obligatorio
+            </label>
+            <input
+              id="outflow-notes"
+              type="text"
+              [ngModel]="outflowNotes()"
+              (ngModelChange)="outflowNotes.set($event)"
+              name="outflowNotes"
+              required
+              placeholder="Describe el motivo exacto de la salida"
+              class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          @if (outflowCategory() === 'PRESTAMO' || outflowCategory() === 'PAGO_SOLICITADO') {
+            <div class="md:col-span-3 p-3 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-sm">
+              Esta categoría registra una salida de caja y no se contabiliza como gasto que reduzca la utilidad comercial.
+            </div>
+          }
+
+          <div class="md:col-span-3 flex justify-end">
+            <button
+              type="submit"
+              [disabled]="saving() || loading()"
+              class="px-5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm disabled:opacity-50"
+            >
+              {{ saving() ? 'Registrando salida...' : 'Registrar Salida Bs' }}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   `,
 })
@@ -299,6 +429,15 @@ export class OperadorBsComponent implements OnInit {
   private supabase = inject(SupabaseService);
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
+  readonly getCashCategoryLabel = getCashCategoryLabel;
+  readonly outflowCategories: readonly BsOutflowCategory[] = [
+    'RECARGA_SALDO',
+    'DELIVERY',
+    'PAGO_SUELDO_BS',
+    'DIFERENCIA_AVANCE',
+    'PRESTAMO',
+    'PAGO_SOLICITADO',
+  ];
 
   readonly orders = signal<RemittanceOrder[]>([]);
   readonly ownerAccounts = signal<OwnerAccount[]>([]);
@@ -312,6 +451,12 @@ export class OperadorBsComponent implements OnInit {
   readonly payoutNotes = signal('');
   readonly bankFeeAmount = signal<number>(0);
   readonly bankFeeNotes = signal('');
+  readonly outflowCategory = signal<BsOutflowCategory>('RECARGA_SALDO');
+  readonly outflowAmount = signal<number>(0);
+  readonly outflowOwnerAccountId = signal('');
+  readonly outflowDate = signal(getTodayIsoDate());
+  readonly outflowCutoff = signal(getCurrentCutoffPeriod());
+  readonly outflowNotes = signal('');
 
   readonly loading = signal(false);
   readonly saving = signal(false);
@@ -420,6 +565,46 @@ export class OperadorBsComponent implements OnInit {
     if (!stillExists) {
       this.selectedOrderId.set(null);
     }
+  }
+
+  async submitOutflow(): Promise<void> {
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const notes = this.outflowNotes().trim();
+
+    if (!Number.isFinite(this.outflowAmount()) || this.outflowAmount() <= 0) {
+      this.errorMessage.set('El monto de la salida debe ser mayor que cero.');
+      return;
+    }
+    if (!notes) {
+      this.errorMessage.set('La nota o concepto de la salida es obligatorio.');
+      return;
+    }
+
+    this.saving.set(true);
+    const { data, error } = await this.supabase.registerBsOutflow({
+      p_operation_date: this.outflowDate(),
+      p_cutoff_period: this.outflowCutoff(),
+      p_category: this.outflowCategory(),
+      p_amount: this.outflowAmount(),
+      p_owner_account_id: this.outflowOwnerAccountId() || null,
+      p_notes: notes,
+    });
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(
+        error?.message ?? 'No se pudo registrar la salida con register_bs_outflow.'
+      );
+      return;
+    }
+
+    this.successMessage.set(
+      `${getCashCategoryLabel(this.outflowCategory())} de ${this.outflowAmount()} VES registrada (ID ${data.entry_id.slice(0, 8)}).`
+    );
+    this.outflowAmount.set(0);
+    this.outflowOwnerAccountId.set('');
+    this.outflowNotes.set('');
   }
 
   async submitPayout(): Promise<void> {

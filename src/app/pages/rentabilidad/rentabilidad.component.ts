@@ -55,7 +55,7 @@ import { SupabaseService } from '../../services/supabase.service';
       }
 
       <!-- Tarjetas KPI Consolidadas -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
           <p class="text-xs font-medium text-slate-500 uppercase">Volumen USDT</p>
           <p class="text-2xl font-bold text-slate-800 font-mono mt-1">
@@ -74,6 +74,13 @@ import { SupabaseService } from '../../services/supabase.service';
           <p class="text-xs font-medium text-slate-500 uppercase">Egresos Bancarios USDT</p>
           <p class="text-2xl font-bold text-rose-700 font-mono mt-1">
             -{{ kpis().totalBankFeesUsdt | number: '1.2-4' }}
+          </p>
+        </div>
+
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+          <p class="text-xs font-medium text-slate-500 uppercase">Gastos Operativos USDT</p>
+          <p class="text-2xl font-bold text-rose-700 font-mono mt-1">
+            -{{ kpis().totalOperatingExpensesUsdt | number: '1.2-4' }}
           </p>
         </div>
 
@@ -115,6 +122,7 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-4 py-3 text-right">Volumen USDT</th>
                   <th class="px-4 py-3 text-right">Ganancia Bruta</th>
                   <th class="px-4 py-3 text-right">Gastos Bancarios</th>
+                  <th class="px-4 py-3 text-right">Gastos Operativos</th>
                   <th class="px-4 py-3 text-right">Utilidad Neta USDT</th>
                   <th class="px-4 py-3 text-right">% Neto</th>
                 </tr>
@@ -131,6 +139,9 @@ import { SupabaseService } from '../../services/supabase.service';
                     </td>
                     <td class="px-4 py-3 text-right font-mono text-rose-700">
                       -{{ day.total_bank_fees_usdt | number: '1.2-4' }}
+                    </td>
+                    <td class="px-4 py-3 text-right font-mono text-rose-700">
+                      -{{ day.total_operating_expenses_usdt | number: '1.2-4' }}
                     </td>
                     <td class="px-4 py-3 text-right font-mono font-bold text-amber-800">
                       {{ day.net_profit_usdt | number: '1.2-4' }}
@@ -244,12 +255,14 @@ export class RentabilidadComponent implements OnInit {
     let volumeUsdt = 0;
     let grossProfitUsdt = 0;
     let totalBankFeesUsdt = 0;
+    let totalOperatingExpensesUsdt = 0;
     let netProfitUsdt = 0;
 
     for (const row of rows) {
       volumeUsdt += Number(row.volume_usdt);
       grossProfitUsdt += Number(row.gross_profit_usdt);
       totalBankFeesUsdt += Number(row.total_bank_fees_usdt);
+      totalOperatingExpensesUsdt += Number(row.total_operating_expenses_usdt);
       netProfitUsdt += Number(row.net_profit_usdt);
     }
 
@@ -259,6 +272,7 @@ export class RentabilidadComponent implements OnInit {
       volumeUsdt: roundToDecimals(volumeUsdt, 4),
       grossProfitUsdt: roundToDecimals(grossProfitUsdt, 4),
       totalBankFeesUsdt: roundToDecimals(totalBankFeesUsdt, 4),
+      totalOperatingExpensesUsdt: roundToDecimals(totalOperatingExpensesUsdt, 4),
       netProfitUsdt: roundToDecimals(netProfitUsdt, 4),
       netMarginPct,
     };

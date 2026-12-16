@@ -3,6 +3,7 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   Cutoff,
+  CashLedgerEntry,
   formatShortDateTime,
   getCutoffStatusLabel,
   getOrderStatusLabel,
@@ -307,7 +308,7 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-4 py-3">Proceso</th>
                   <th class="px-4 py-3">Ingresado el</th>
                   <th class="px-4 py-3">Ruta</th>
-                  <th class="px-4 py-3 text-right">Recibido</th>
+                  <th class="px-4 py-3 text-right">Recibido / Por cobrar</th>
                   <th class="px-4 py-3 text-right">Entregar</th>
                   <th class="px-4 py-3">Estado</th>
                 </tr>
@@ -336,6 +337,9 @@ import { SupabaseService } from '../../services/supabase.service';
                       {{ order.origin_account }} → {{ order.destination_account }}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-right text-slate-700">
+                      @if (order.calculation_mode === 'INVERSE' && order.receivable_status === 'PENDING') {
+                        Por cobrar:
+                      }
                       {{ order.amount_received_origin | number: '1.2-2' }}
                     </td>
                     <td class="px-4 py-3 whitespace-nowrap text-right font-semibold text-slate-900">
@@ -353,6 +357,112 @@ import { SupabaseService } from '../../services/supabase.service';
           </div>
         }
       </section>
+
+      <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 class="font-bold text-slate-800 text-lg">Gastos Operativos Sin Asignar</h2>
+            <p class="text-xs text-slate-500">
+              Salidas VES de recargas, delivery, sueldos y diferencias de avance sin corte.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Corte destino para gastos operativos"
+              name="operatingExpenseCutoff"
+              [ngModel]="operatingExpenseCutoffId()"
+              (ngModelChange)="operatingExpenseCutoffId.set($event)"
+              [disabled]="assignableCutoffs().length === 0"
+              class="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none disabled:opacity-50"
+            >
+              <option value="">Seleccionar corte destino...</option>
+              @for (cutoff of assignableCutoffs(); track cutoff.id) {
+                <option [value]="cutoff.id">
+                  {{ cutoff.name }} ({{ statusLabel(cutoff.status) }})
+                </option>
+              }
+            </select>
+
+            <button
+              type="button"
+              (click)="loadUnassignedOperatingExpenses()"
+              [disabled]="operatingExpensesLoading()"
+              class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
+            >
+              {{ operatingExpensesLoading() ? 'Actualizando...' : 'Actualizar egresos' }}
+            </button>
+
+            <button
+              type="button"
+              (click)="onAssignOperatingExpenses()"
+              [disabled]="submitting() || selectedOperatingExpenseCount() === 0 || !selectedOperatingExpenseCutoffIsAssignable()"
+              class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-50 transition"
+            >
+              Asignar egresos ({{ selectedOperatingExpenseCount() }})
+            </button>
+          </div>
+        </div>
+
+        @if (operatingExpensesError()) {
+          <div class="mx-5 mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+            {{ operatingExpensesError() }}
+          </div>
+        }
+
+        @if (operatingExpensesLoading() && unassignedOperatingExpenses().length === 0) {
+          <p class="p-6 text-center text-sm text-slate-500">Cargando egresos operativos...</p>
+        } @else if (unassignedOperatingExpenses().length === 0 && !operatingExpensesError()) {
+          <p class="p-6 text-center text-sm text-slate-500">
+            No hay egresos operativos VES pendientes de asignar.
+          </p>
+        } @else if (unassignedOperatingExpenses().length > 0) {
+          <div class="overflow-x-auto">
+            <table class="min-w-full text-sm text-left">
+              <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-3">
+                    <input
+                      type="checkbox"
+                      [checked]="allOperatingExpensesSelected()"
+                      (change)="toggleAllOperatingExpenses($event)"
+                      aria-label="Seleccionar todos los egresos operativos"
+                    />
+                  </th>
+                  <th class="px-4 py-3">Fecha</th>
+                  <th class="px-4 py-3">Categoría</th>
+                  <th class="px-4 py-3 text-right">Monto</th>
+                  <th class="px-4 py-3">Nota</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (expense of unassignedOperatingExpenses(); track expense.id) {
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        [checked]="isOperatingExpenseSelected(expense.id)"
+                        (change)="toggleOperatingExpense(expense.id)"
+                        aria-label="Seleccionar egreso operativo"
+                      />
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-600">
+                      {{ expense.operation_date }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap font-medium text-slate-800">
+                      {{ expense.category }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-right text-slate-700">
+                      {{ expense.amount | number: '1.2-4' }} {{ expense.account_code }}
+                    </td>
+                    <td class="px-4 py-3 text-slate-500">{{ expense.notes || '—' }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
     </div>
   `,
 })
@@ -362,8 +472,11 @@ export class CortesComponent implements OnInit {
 
   readonly cutoffs = signal<Cutoff[]>([]);
   readonly pendingOrders = signal<RemittanceOrder[]>([]);
+  readonly unassignedOperatingExpenses = signal<CashLedgerEntry[]>([]);
   readonly selectedOrderIds = signal<Set<string>>(new Set());
+  readonly selectedOperatingExpenseIds = signal<Set<string>>(new Set());
   readonly selectedCutoffId = signal<string>('');
+  readonly operatingExpenseCutoffId = signal<string>('');
   readonly assignNotes = signal<string>('');
 
   readonly newName = signal<string>('');
@@ -372,6 +485,8 @@ export class CortesComponent implements OnInit {
   readonly newNotes = signal<string>('');
 
   readonly loading = signal<boolean>(false);
+  readonly operatingExpensesLoading = signal<boolean>(false);
+  readonly operatingExpensesError = signal<string | null>(null);
   readonly submitting = signal<boolean>(false);
   readonly errorMessage = signal<string | null>(null);
   readonly successMessage = signal<string | null>(null);
@@ -379,12 +494,26 @@ export class CortesComponent implements OnInit {
   readonly assignableCutoffs = computed(() =>
     this.cutoffs().filter((c) => c.status === 'ABIERTO' || c.status === 'REABIERTO')
   );
+  readonly selectedOperatingExpenseCutoffIsAssignable = computed(() =>
+    this.assignableCutoffs().some((cutoff) => cutoff.id === this.operatingExpenseCutoffId())
+  );
 
   readonly selectedCount = computed(() => this.selectedOrderIds().size);
+  readonly selectedOperatingExpenseCount = computed(
+    () => this.selectedOperatingExpenseIds().size
+  );
 
   readonly allSelected = computed(() => {
     const orders = this.pendingOrders();
     return orders.length > 0 && orders.every((o) => this.selectedOrderIds().has(o.id));
+  });
+
+  readonly allOperatingExpensesSelected = computed(() => {
+    const expenses = this.unassignedOperatingExpenses();
+    return (
+      expenses.length > 0 &&
+      expenses.every((expense) => this.selectedOperatingExpenseIds().has(expense.id))
+    );
   });
 
   async ngOnInit(): Promise<void> {
@@ -439,7 +568,39 @@ export class CortesComponent implements OnInit {
       this.pendingOrders.set(ordersRes.data ?? []);
     }
 
+    await this.loadUnassignedOperatingExpenses();
     this.loading.set(false);
+  }
+
+  async loadUnassignedOperatingExpenses(): Promise<void> {
+    this.operatingExpensesLoading.set(true);
+    this.operatingExpensesError.set(null);
+
+    const { data, error } = await this.supabase.getCashLedger({
+      accountCode: 'VES',
+      entryType: 'EGRESO',
+      onlyUnassignedCutoff: true,
+      onlyStandalone: true,
+      categories: ['RECARGA_SALDO', 'DELIVERY', 'PAGO_SUELDO_BS', 'DIFERENCIA_AVANCE'],
+      limit: 200,
+    });
+
+    if (error) {
+      this.operatingExpensesError.set(error.message);
+      this.unassignedOperatingExpenses.set([]);
+      this.selectedOperatingExpenseIds.set(new Set());
+    } else {
+      const expenses = data ?? [];
+      const availableIds = new Set(expenses.map((expense) => expense.id));
+      this.unassignedOperatingExpenses.set(expenses);
+      this.selectedOperatingExpenseIds.set(
+        new Set(
+          Array.from(this.selectedOperatingExpenseIds()).filter((id) => availableIds.has(id))
+        )
+      );
+    }
+
+    this.operatingExpensesLoading.set(false);
   }
 
   async onCreateCutoff(): Promise<void> {
@@ -494,6 +655,62 @@ export class CortesComponent implements OnInit {
     } else {
       this.selectedOrderIds.set(new Set());
     }
+  }
+
+  isOperatingExpenseSelected(expenseId: string): boolean {
+    return this.selectedOperatingExpenseIds().has(expenseId);
+  }
+
+  toggleOperatingExpense(expenseId: string): void {
+    const next = new Set(this.selectedOperatingExpenseIds());
+    if (next.has(expenseId)) {
+      next.delete(expenseId);
+    } else {
+      next.add(expenseId);
+    }
+    this.selectedOperatingExpenseIds.set(next);
+  }
+
+  toggleAllOperatingExpenses(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.selectedOperatingExpenseIds.set(
+      checked ? new Set(this.unassignedOperatingExpenses().map((expense) => expense.id)) : new Set()
+    );
+  }
+
+  async onAssignOperatingExpenses(): Promise<void> {
+    const cutoffId = this.operatingExpenseCutoffId();
+    const cashLedgerIds = Array.from(this.selectedOperatingExpenseIds());
+    if (!cutoffId || cashLedgerIds.length === 0) {
+      return;
+    }
+
+    if (!this.selectedOperatingExpenseCutoffIsAssignable()) {
+      this.operatingExpensesError.set('Selecciona un corte abierto o reabierto.');
+      return;
+    }
+
+    this.submitting.set(true);
+    this.operatingExpensesError.set(null);
+    this.successMessage.set(null);
+
+    const { data, error } = await this.supabase.assignOperatingExpensesToCutoff(
+      cutoffId,
+      cashLedgerIds
+    );
+
+    if (error) {
+      this.operatingExpensesError.set(error.message);
+      this.submitting.set(false);
+      return;
+    }
+
+    this.selectedOperatingExpenseIds.set(new Set());
+    this.successMessage.set(
+      `Se asignaron ${data ?? cashLedgerIds.length} egreso(s) operativo(s) al corte.`
+    );
+    this.submitting.set(false);
+    await this.loadData();
   }
 
   async onAssignOrders(): Promise<void> {

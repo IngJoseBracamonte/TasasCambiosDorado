@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, OnInit, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -22,9 +22,13 @@ import {
   roundToDecimals,
 } from '../../models/accounting.models';
 import { ExcelExportService } from '../../services/excel-export.service';
+import {
+  RemittanceFormSubmission,
+  RemittanceOrderFormComponent,
+} from '../../shared/remittance-order-form.component';
 import { SupabaseService } from '../../services/supabase.service';
 
-type ControlTab = 'entry' | 'p2p' | 'payout' | 'transfer' | 'rates';
+type ControlTab = 'entry' | 'p2p' | 'payout' | 'transfer' | 'remittance' | 'rates';
 
 interface DailyLedgerGroup {
   date: string;
@@ -42,7 +46,7 @@ interface NonVesOrderQueueItem {
 @Component({
   selector: 'app-caja',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RemittanceOrderFormComponent],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -150,6 +154,19 @@ interface NonVesOrderQueueItem {
             "
           >
             4. Traspaso entre Cuentas
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('remittance')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'remittance'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            5. Envío Control (ATC)
           </button>
         </div>
 
@@ -810,6 +827,185 @@ interface NonVesOrderQueueItem {
             </form>
           }
 
+          @if (activeTab() === 'remittance') {
+            <div class="space-y-4">
+              <div>
+                <h2 class="text-lg font-semibold text-slate-800">Registrar orden ATC</h2>
+                <p class="text-sm text-slate-500">
+                  La vista previa es referencial; PostgreSQL calcula el resultado oficial.
+                </p>
+              </div>
+              <app-remittance-order-form
+                [accounts]="accounts()"
+                [ownerAccounts]="ownerAccounts()"
+                [allowInverse]="true"
+                [rateOnly]="true"
+                [saving]="saving()"
+                submitLabel="Registrar orden ATC"
+                (submitted)="submitControlRemittance($event)"
+              />
+
+              <section class="space-y-4 border-t border-slate-200 pt-5">
+                <div>
+                  <h3 class="font-semibold text-slate-800">Cuentas por cobrar de envíos inversos</h3>
+                  <p class="text-sm text-slate-500">
+                    Los Bs enviados ya salieron de Caja. Registra aquí el ingreso real del monto origen cuando se cobre.
+                  </p>
+                </div>
+
+                @if (loading()) {
+                  <p class="p-5 text-center text-sm text-slate-500">Cargando cuentas por cobrar...</p>
+                } @else if (pendingControlReceivables().length === 0) {
+                  <p class="p-5 rounded-lg bg-slate-50 border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                    No hay montos origen pendientes de cobro.
+                  </p>
+                } @else {
+                  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="space-y-2">
+                      @for (order of pendingControlReceivables(); track order.id) {
+                        <button
+                          type="button"
+                          (click)="selectControlReceivable(order)"
+                          [ngClass]="
+                            selectedControlReceivableId() === order.id
+                              ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-300'
+                              : 'bg-white border-slate-200 hover:bg-slate-50'
+                          "
+                          class="w-full rounded-lg border p-3 text-left transition"
+                        >
+                          <div class="flex flex-wrap justify-between gap-2">
+                            <span class="font-semibold text-slate-800">
+                              {{ order.origin_account }} → {{ order.destination_account }}
+                            </span>
+                            <span class="text-xs text-slate-500">
+                              {{ order.voucher_date || order.operation_date }}
+                            </span>
+                          </div>
+                          <div class="mt-1 flex flex-wrap justify-between gap-2 text-sm">
+                            <span class="text-amber-800 font-semibold">
+                              Por cobrar: {{ order.amount_received_origin | number: '1.2-4' }}
+                              {{ order.origin_account }}
+                            </span>
+                            <span class="text-slate-600">
+                              Bs enviados: {{ order.amount_to_deliver_dest | number: '1.2-4' }} VES
+                            </span>
+                          </div>
+                          @if (order.notes) {
+                            <p class="mt-1 text-xs text-slate-500">{{ order.notes }}</p>
+                          }
+                        </button>
+                      }
+                    </div>
+
+                    @if (selectedControlReceivable(); as selectedReceivable) {
+                      <form
+                        (ngSubmit)="submitReceivableCollection()"
+                        class="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4"
+                      >
+                        <div class="text-sm font-semibold text-slate-800">
+                          Registrar cobro de {{ selectedReceivable.amount_received_origin | number: '1.2-4' }}
+                          {{ selectedReceivable.origin_account }}
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label for="receivable-date" class="block text-xs font-medium text-slate-700 mb-1">
+                              Fecha de operación
+                            </label>
+                            <input
+                              id="receivable-date"
+                              type="date"
+                              [ngModel]="receivableCollectionDate()"
+                              (ngModelChange)="receivableCollectionDate.set($event)"
+                              name="receivableCollectionDate"
+                              required
+                              class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label for="receivable-voucher" class="block text-xs font-medium text-slate-700 mb-1">
+                              Fecha comprobante
+                            </label>
+                            <input
+                              id="receivable-voucher"
+                              type="date"
+                              [ngModel]="receivableVoucherDate()"
+                              (ngModelChange)="receivableVoucherDate.set($event)"
+                              name="receivableVoucherDate"
+                              required
+                              class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label for="receivable-cutoff" class="block text-xs font-medium text-slate-700 mb-1">
+                              Corte
+                            </label>
+                            <input
+                              id="receivable-cutoff"
+                              type="date"
+                              [ngModel]="receivableCollectionCutoff()"
+                              (ngModelChange)="receivableCollectionCutoff.set($event)"
+                              name="receivableCollectionCutoff"
+                              required
+                              class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label for="receivable-owner" class="block text-xs font-medium text-slate-700 mb-1">
+                            Cuenta origen (opcional)
+                          </label>
+                          <select
+                            id="receivable-owner"
+                            [ngModel]="receivableOwnerAccountId()"
+                            (ngModelChange)="receivableOwnerAccountId.set($event)"
+                            name="receivableOwnerAccountId"
+                            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                          >
+                            <option value="">Sin Dueño / Fondos externos</option>
+                            @for (account of availableReceivableOwnerAccounts(); track account.id) {
+                              <option [value]="account.id">
+                                {{ account.account_name }} — {{ account.owner_name }} ({{ account.account_code }})
+                              </option>
+                            }
+                          </select>
+                        </div>
+
+                        <div>
+                          <label for="receivable-notes" class="block text-xs font-medium text-slate-700 mb-1">
+                            Nota / comprobante (opcional)
+                          </label>
+                          <input
+                            id="receivable-notes"
+                            type="text"
+                            [ngModel]="receivableCollectionNotes()"
+                            (ngModelChange)="receivableCollectionNotes.set($event)"
+                            name="receivableCollectionNotes"
+                            placeholder="Referencia del ingreso recibido"
+                            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          [disabled]="saving()"
+                          class="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {{ saving() ? 'Registrando cobro...' : 'Registrar ingreso recibido' }}
+                        </button>
+                      </form>
+                    } @else {
+                      <div class="p-5 rounded-lg border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                        Selecciona un pendiente para registrar su cobro en la moneda origen.
+                      </div>
+                    }
+                  </div>
+                }
+              </section>
+            </div>
+          }
+
           <!-- TAB 5: Tasas Base del Día (/ USDT) -->
           @if (activeTab() === 'rates') {
             <div class="space-y-5">
@@ -1243,6 +1439,7 @@ export class CajaComponent implements OnInit {
   readonly getCashCategoryLabel = getCashCategoryLabel;
   readonly getCashEntryTypeLabel = getCashEntryTypeLabel;
   readonly formatShortDate = formatShortDateTime;
+  readonly remittanceForm = viewChild(RemittanceOrderFormComponent);
 
   readonly activeTab = signal<ControlTab>('entry');
   readonly accounts = signal<BinanceAccount[]>([]);
@@ -1250,6 +1447,8 @@ export class CajaComponent implements OnInit {
   readonly ledger = signal<CashLedgerEntry[]>([]);
   readonly dailyRates = signal<DailyRate[]>([]);
   readonly nonVesOrders = signal<RemittanceOrder[]>([]);
+  readonly pendingControlReceivables = signal<RemittanceOrder[]>([]);
+  readonly selectedControlReceivableId = signal<string | null>(null);
   readonly selectedCurrencyFilter = signal<string>('ALL');
   readonly selectedOwnerAccountId = signal<string | null>(null);
 
@@ -1314,6 +1513,12 @@ export class CajaComponent implements OnInit {
   readonly transferBankFee = signal<number>(0);
   readonly transferNotes = signal('');
 
+  readonly receivableCollectionDate = signal(getTodayIsoDate());
+  readonly receivableVoucherDate = signal(getTodayIsoDate());
+  readonly receivableCollectionCutoff = signal(getCurrentCutoffPeriod());
+  readonly receivableOwnerAccountId = signal('');
+  readonly receivableCollectionNotes = signal('');
+
   // Tab 5: Tasas Base del Día
   readonly rateDate = signal(getTodayIsoDate());
   readonly rateAccountCode = signal('COP');
@@ -1368,6 +1573,22 @@ export class CajaComponent implements OnInit {
     return this.activeOwnerAccounts().filter((oa) =>
       isOwnerAccountCompatible(oa.account_code, sel.order.destination_account)
     );
+  });
+
+  readonly selectedControlReceivable = computed(() => {
+    const id = this.selectedControlReceivableId();
+    return id
+      ? this.pendingControlReceivables().find((order) => order.id === id) ?? null
+      : null;
+  });
+
+  readonly availableReceivableOwnerAccounts = computed(() => {
+    const order = this.selectedControlReceivable();
+    return order
+      ? this.activeOwnerAccounts().filter((account) =>
+          isOwnerAccountCompatible(account.account_code, order.origin_account)
+        )
+      : [];
   });
 
   readonly selectedTransferFromAccount = computed(() => {
@@ -1638,7 +1859,7 @@ export class CajaComponent implements OnInit {
       'Fecha Proceso': o.processed_date ?? o.operation_date,
       'País / Moneda Origen': o.origin_account,
       'Cuenta de Entrada': o.origin_owner_account_id ? (ownerMap.get(o.origin_owner_account_id) ?? 'Cuenta asignada') : 'Sin Dueño (Jefe)',
-      'Monto Recibido': o.amount_received_origin,
+      'Monto Recibido / Por Cobrar': o.amount_received_origin,
       'Moneda Destino': o.destination_account,
       'Monto a Entregar (Bs / Destino)': o.amount_to_deliver_dest,
       Estado: getOrderStatusLabel(o.status),
@@ -1661,7 +1882,14 @@ export class CajaComponent implements OnInit {
     const ownerAccountFilter =
       ownerFilterValue && ownerFilterValue !== 'UNASSIGNED' ? ownerFilterValue : undefined;
 
-    const [accountsRes, ownerAccountsRes, ledgerRes, ratesRes, ordersRes] = await Promise.all([
+    const [
+      accountsRes,
+      ownerAccountsRes,
+      ledgerRes,
+      ratesRes,
+      ordersRes,
+      receivablesRes,
+    ] = await Promise.all([
       this.supabase.getBinanceAccounts(),
       this.supabase.getOwnerAccounts(),
       this.supabase.getCashLedger({
@@ -1675,6 +1903,12 @@ export class CajaComponent implements OnInit {
         statuses: ['PENDING', 'PARTIAL'],
         limit: 100,
       }),
+      this.supabase.getOrders({
+        calculationMode: 'INVERSE',
+        receivableStatus: 'PENDING',
+        destinationAccount: 'VES',
+        limit: 100,
+      }),
     ]);
 
     this.loading.set(false);
@@ -1684,7 +1918,8 @@ export class CajaComponent implements OnInit {
       ownerAccountsRes.error ??
       ledgerRes.error ??
       ratesRes.error ??
-      ordersRes.error;
+      ordersRes.error ??
+      receivablesRes.error;
     if (firstError) {
       this.errorMessage.set(`Error cargando datos de Caja: ${firstError.message}`);
       return;
@@ -1695,9 +1930,18 @@ export class CajaComponent implements OnInit {
     this.ledger.set(ledgerRes.data ?? []);
     this.dailyRates.set(ratesRes.data ?? []);
     this.nonVesOrders.set(ordersRes.data ?? []);
+    this.pendingControlReceivables.set(receivablesRes.data ?? []);
 
     if (!this.nonVesOrders().some((o) => o.id === this.selectedIntlOrderId())) {
       this.selectedIntlOrderId.set(null);
+    }
+    if (
+      !this.pendingControlReceivables().some(
+        (order) => order.id === this.selectedControlReceivableId()
+      )
+    ) {
+      this.selectedControlReceivableId.set(null);
+      this.receivableOwnerAccountId.set('');
     }
   }
 
@@ -1742,6 +1986,131 @@ export class CajaComponent implements OnInit {
     this.entryAmount.set(0);
     this.entryOwnerAccountId.set('');
     this.entryNotes.set('');
+    await this.loadAll();
+  }
+
+  async submitControlRemittance(form: RemittanceFormSubmission): Promise<void> {
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    if (form.originAccount === form.destinationAccount) {
+      this.errorMessage.set('La moneda origen y la moneda destino deben ser distintas.');
+      return;
+    }
+    if (form.calculationMode === 'INVERSE' && form.destinationAccount !== 'VES') {
+      this.errorMessage.set('Los envíos inversos sólo se permiten hacia VES.');
+      return;
+    }
+
+    if (
+      form.botQuoteMode !== 'RATE' ||
+      !Number.isFinite(form.botQuoteValue) ||
+      form.botQuoteValue <= 0 ||
+      !Number.isFinite(form.amountToDeliverDest) ||
+      form.amountToDeliverDest <= 0 ||
+      (form.calculationMode === 'NORMAL' &&
+        (!Number.isFinite(form.amountReceivedOrigin) || form.amountReceivedOrigin <= 0))
+    ) {
+      this.errorMessage.set('La tasa y los montos requeridos deben ser mayores que cero.');
+      return;
+    }
+
+    this.saving.set(true);
+    const { data, error } = await this.supabase.registerControlRemittance({
+      p_operation_date: form.operationDate,
+      p_cutoff_period: form.cutoffPeriod,
+      p_voucher_date: form.voucherDate,
+      p_origin_account: form.originAccount,
+      p_destination_account: form.destinationAccount,
+      p_origin_owner_account_id: form.originOwnerAccountId || null,
+      p_bot_quote_mode: 'RATE',
+      p_bot_quote_value: form.botQuoteValue,
+      p_calculation_mode: form.calculationMode,
+      p_amount_received_origin:
+        form.calculationMode === 'NORMAL' ? form.amountReceivedOrigin : null,
+      p_amount_to_deliver_dest: form.amountToDeliverDest,
+      p_notes: form.notes || null,
+    });
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(
+        error?.message ?? 'No se pudo registrar la orden ATC mediante register_control_remittance.'
+      );
+      return;
+    }
+
+    this.successMessage.set(
+      data.calculation_mode === 'INVERSE'
+        ? `Envío ATC inverso registrado. Bs enviados: ${data.amount_to_deliver_dest} VES; pendiente por cobrar: ${data.amount_received_origin} ${form.originAccount} (${data.receivable_status}).`
+        : `Orden ATC ${form.originAccount} → ${form.destinationAccount} registrada. Recibido: ${data.amount_received_origin} ${form.originAccount}; a entregar: ${data.amount_to_deliver_dest} ${form.destinationAccount} (${data.receivable_status}).`
+    );
+    this.remittanceForm()?.reset();
+    await this.loadAll();
+  }
+
+  selectControlReceivable(order: RemittanceOrder): void {
+    this.selectedControlReceivableId.set(order.id);
+    this.receivableCollectionDate.set(getTodayIsoDate());
+    this.receivableVoucherDate.set(getTodayIsoDate());
+    this.receivableCollectionCutoff.set(getTodayIsoDate());
+    this.receivableOwnerAccountId.set('');
+    this.receivableCollectionNotes.set('');
+    this.errorMessage.set('');
+    this.successMessage.set('');
+  }
+
+  async submitReceivableCollection(): Promise<void> {
+    const order = this.selectedControlReceivable();
+    if (!order) {
+      this.errorMessage.set('Selecciona una cuenta pendiente antes de registrar su cobro.');
+      return;
+    }
+    if (
+      order.calculation_mode !== 'INVERSE' ||
+      order.receivable_status !== 'PENDING' ||
+      order.destination_account !== 'VES'
+    ) {
+      this.errorMessage.set('Sólo se pueden cobrar pendientes inversos con destino VES.');
+      return;
+    }
+
+    const ownerAccountId = this.receivableOwnerAccountId();
+    if (
+      ownerAccountId &&
+      !this.availableReceivableOwnerAccounts().some((account) => account.id === ownerAccountId)
+    ) {
+      this.errorMessage.set('La cuenta de origen debe coincidir con la moneda pendiente de cobro.');
+      return;
+    }
+
+    this.saving.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const { data, error } = await this.supabase.registerControlReceivableCollection({
+      p_order_id: order.id,
+      p_operation_date: this.receivableCollectionDate(),
+      p_cutoff_period: this.receivableCollectionCutoff(),
+      p_voucher_date: this.receivableVoucherDate(),
+      p_owner_account_id: ownerAccountId || null,
+      p_notes: this.receivableCollectionNotes().trim() || null,
+    });
+    this.saving.set(false);
+
+    if (error || !data) {
+      this.errorMessage.set(
+        error?.message ??
+          'No se pudo registrar el cobro mediante register_control_receivable_collection.'
+      );
+      return;
+    }
+
+    this.successMessage.set(
+      `Cobro del pedido #${data.order_id.slice(0, 8)} registrado. Ingreso de origen creado (ID ${data.collection_entry_id.slice(0, 8)}); estado: ${data.receivable_status}.`
+    );
+    this.selectedControlReceivableId.set(null);
+    this.receivableOwnerAccountId.set('');
+    this.receivableCollectionNotes.set('');
     await this.loadAll();
   }
 
