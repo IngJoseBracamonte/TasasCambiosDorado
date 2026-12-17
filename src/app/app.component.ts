@@ -15,7 +15,11 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: '💸 Caja', path: '/caja', roles: ['admin', 'operador_control'] },
   { label: 'Cierre de Caja', path: '/cierre-caja', roles: ['admin', 'operador_control'] },
   { label: 'Cortes', path: '/cortes', roles: ['admin', 'operador_control'] },
-  { label: 'Rentabilidad', path: '/rentabilidad', roles: ['admin'] },
+  {
+    label: 'Rentabilidad',
+    path: '/rentabilidad',
+    roles: ['admin', 'operador_control', 'atencion_cliente', 'operador_bs'],
+  },
   { label: 'Auditoría', path: '/audit', roles: ['admin'] },
   {
     label: 'Tasas',

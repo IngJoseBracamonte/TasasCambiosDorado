@@ -1058,9 +1058,25 @@ interface NonVesOrderQueueItem {
                   />
                 </div>
 
+                <div class="md:col-span-3">
+                  <label for="dr-reason" class="block text-xs font-medium text-slate-700 mb-1">
+                    Motivo del cambio (obligatorio)
+                  </label>
+                  <input
+                    id="dr-reason"
+                    type="text"
+                    maxlength="500"
+                    [ngModel]="rateReason()"
+                    (ngModelChange)="rateReason.set($event)"
+                    name="rateReason"
+                    required
+                    class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
                 <button
                   type="submit"
-                  [disabled]="saving()"
+                  [disabled]="saving() || !rateReason().trim()"
                   class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-sm transition disabled:opacity-50"
                 >
                   {{ saving() ? 'Guardando...' : 'Guardar Tasa del Día' }}
@@ -1241,15 +1257,8 @@ interface NonVesOrderQueueItem {
                           </td>
                           @if (isAdminOrControl()) {
                             <td class="px-4 py-2.5 text-right whitespace-nowrap">
-                              @if (isEntryInClosedCutoff(row)) {
-                                <span
-                                  class="inline-flex items-center px-2 py-1 rounded text-[11px] font-medium bg-slate-100 text-slate-400 cursor-not-allowed"
-                                  title="Este movimiento pertenece a un corte cerrado y no puede editarse"
-                                >
-                                  Corte cerrado
-                                </span>
-                              } @else {
-                                <div class="flex items-center justify-end gap-1.5">
+                              <div class="flex items-center justify-end gap-1.5">
+                                @if (row.entry_type !== 'INGRESO' || row.order_id === null) {
                                   <button
                                     type="button"
                                     (click)="openEditModal(row)"
@@ -1257,15 +1266,19 @@ interface NonVesOrderQueueItem {
                                   >
                                     Editar
                                   </button>
+                                } @else {
+                                  <span class="text-[11px] text-slate-500">Editar orden vinculada</span>
+                                }
+                                @if (canSoftDeleteIncome(row)) {
                                   <button
                                     type="button"
                                     (click)="confirmDeleteEntry(row)"
                                     class="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium transition"
                                   >
-                                    Eliminar
+                                    Anular ingreso
                                   </button>
-                                </div>
-                              }
+                                }
+                              </div>
                             </td>
                           }
                         </tr>
@@ -1523,6 +1536,7 @@ export class CajaComponent implements OnInit {
   readonly rateDate = signal(getTodayIsoDate());
   readonly rateAccountCode = signal('COP');
   readonly rateValue = signal<number>(0);
+  readonly rateReason = signal('');
 
   readonly nonUsdtAccounts = computed(() =>
     this.accounts().filter((acc) => acc.code !== 'USDT')
@@ -2261,8 +2275,13 @@ export class CajaComponent implements OnInit {
     this.errorMessage.set('');
     this.successMessage.set('');
 
-    if (this.rateValue() <= 0) {
+    if (!Number.isFinite(this.rateValue()) || this.rateValue() <= 0) {
       this.errorMessage.set('La tasa manual debe ser mayor que cero.');
+      return;
+    }
+    const reason = this.rateReason().trim();
+    if (!reason) {
+      this.errorMessage.set('El motivo del cambio de tasa es obligatorio.');
       return;
     }
 
@@ -2270,7 +2289,8 @@ export class CajaComponent implements OnInit {
     const { data, error } = await this.supabase.upsertDailyRate(
       this.rateDate(),
       this.rateAccountCode(),
-      this.rateValue()
+      this.rateValue(),
+      reason
     );
     this.saving.set(false);
 
@@ -2283,33 +2303,56 @@ export class CajaComponent implements OnInit {
       `Tasa base guardada: ${data.account_code} = ${data.manual_usdt_rate} / USDT (${data.rate_date}).`
     );
     this.rateValue.set(0);
+    this.rateReason.set('');
     await this.loadAll();
   }
 
-  isEntryInClosedCutoff(_entry: CashLedgerEntry): boolean {
-    return false;
+  canSoftDeleteIncome(entry: CashLedgerEntry): boolean {
+    return (
+      this.isAdminOrControl() &&
+      entry.entry_type === 'INGRESO' &&
+      entry.order_id === null &&
+      (entry.category === 'AJUSTE' || entry.category === 'ENTRADA_JEFE')
+    );
   }
 
   async confirmDeleteEntry(entry: CashLedgerEntry): Promise<void> {
+    if (!this.canSoftDeleteIncome(entry)) {
+      this.errorMessage.set('Solo se pueden anular ingresos manuales no vinculados.');
+      return;
+    }
     const reason = window.prompt(
-      `¿Seguro que deseas eliminar este movimiento (${entry.amount} ${entry.account_code})?\n\nEscribe el motivo obligatorio:`
+      `¿Seguro que deseas anular este ingreso (${entry.amount} ${entry.account_code})?\n\nEscribe el motivo obligatorio:`
     );
     if (reason === null) {
       return;
     }
     if (!reason.trim()) {
-      this.errorMessage.set('El motivo de eliminación es obligatorio.');
+      this.errorMessage.set('El motivo de anulación es obligatorio.');
       return;
     }
     this.errorMessage.set('');
     this.successMessage.set('');
-    const { error } = await this.supabase.deleteCashLedgerEntry(entry.id, reason.trim());
-    if (error) {
-      this.errorMessage.set(`Error al eliminar movimiento: ${error.message}`);
-      return;
+    try {
+      const { data, error } = await this.supabase.softDeleteCashIncome({
+        p_entry_id: entry.id,
+        p_reason: reason.trim(),
+      });
+      if (error) {
+        this.errorMessage.set(`Error al anular movimiento: ${error.message}`);
+        return;
+      }
+      if (data !== true) {
+        this.errorMessage.set('No se confirmó la anulación del ingreso.');
+        return;
+      }
+      this.successMessage.set('Ingreso anulado y registrado en auditoría.');
+      await this.loadAll();
+    } catch (error: unknown) {
+      this.errorMessage.set(
+        `Error al anular movimiento: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
     }
-    this.successMessage.set('Movimiento eliminado y registrado en auditoría.');
-    await this.loadAll();
   }
 
   openEditModal(entry: CashLedgerEntry): void {
@@ -2318,7 +2361,7 @@ export class CajaComponent implements OnInit {
     this.editOwnerAccountId.set(entry.owner_account_id ?? '');
     this.editVoucherDate.set(entry.voucher_date ?? entry.operation_date ?? '');
     this.editProcessedDate.set(entry.processed_date ?? entry.operation_date ?? '');
-    this.editCategory.set(entry.category ?? 'AJUSTE_CAJA');
+    this.editCategory.set(entry.category ?? 'AJUSTE');
     this.editNotes.set(entry.notes ?? '');
     this.editReason.set('');
     this.editError.set('');
@@ -2350,26 +2393,34 @@ export class CajaComponent implements OnInit {
     this.editSaving.set(true);
     this.editError.set('');
 
-    const { error } = await this.supabase.updateCashLedgerEntry({
-      p_entry_id: entry.id,
-      p_amount: amount,
-      p_owner_account_id: this.editOwnerAccountId().trim() || null,
-      p_voucher_date: this.editVoucherDate().trim() || null,
-      p_processed_date: this.editProcessedDate().trim() || null,
-      p_category: this.editCategory().trim() || null,
-      p_notes: this.editNotes().trim() || null,
-      p_reason: reason,
-    });
+    try {
+      const { data, error } = await this.supabase.updateCashLedgerEntry({
+        p_entry_id: entry.id,
+        p_amount: amount,
+        p_owner_account_id: this.editOwnerAccountId().trim() || null,
+        p_voucher_date: this.editVoucherDate().trim() || null,
+        p_processed_date: this.editProcessedDate().trim() || null,
+        p_category: this.editCategory().trim() || null,
+        p_notes: this.editNotes().trim() || null,
+        p_reason: reason,
+      });
 
-    this.editSaving.set(false);
+      if (error) {
+        this.editError.set(error.message || 'No se pudo actualizar el movimiento.');
+        return;
+      }
+      if (!data) {
+        this.editError.set('No se confirmó la actualización del movimiento.');
+        return;
+      }
 
-    if (error) {
-      this.editError.set(error.message || 'No se pudo actualizar el movimiento.');
-      return;
+      this.editingEntry.set(null);
+      this.successMessage.set('Movimiento de caja actualizado y auditado correctamente.');
+      await this.loadAll();
+    } catch (error: unknown) {
+      this.editError.set(error instanceof Error ? error.message : 'Error desconocido al actualizar el movimiento.');
+    } finally {
+      this.editSaving.set(false);
     }
-
-    this.editingEntry.set(null);
-    this.successMessage.set('Movimiento de caja actualizado y auditado correctamente.');
-    await this.loadAll();
   }
 }

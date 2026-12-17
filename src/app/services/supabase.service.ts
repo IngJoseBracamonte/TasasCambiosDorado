@@ -25,12 +25,14 @@ import {
   OwnerAccount,
   OwnerAccountBalance,
   Profile,
+  ReportingCutoff,
   RateBoardBarinasTier,
   RateBoardCountryConfig,
   RegisterInternalAccountTransferDto,
   RegisterInternalAccountTransferResult,
   UpdateCashLedgerEntryDto,
   UpdateRemittanceOrderDto,
+  SoftDeleteCashIncomeDto,
   RegisterOrderPayoutDto,
   RegisterOrderPayoutResult,
   RegisterP2pConversionDto,
@@ -162,20 +164,15 @@ export class SupabaseService {
   async upsertDailyRate(
     rateDate: string,
     accountCode: string,
-    manualUsdtRate: number
+    manualUsdtRate: number,
+    reason: string
   ): Promise<QueryResult<DailyRate>> {
-    const { data, error } = await this.supabase
-      .from('daily_rates')
-      .upsert(
-        {
-          rate_date: rateDate,
-          account_code: accountCode,
-          manual_usdt_rate: manualUsdtRate,
-        },
-        { onConflict: 'rate_date,account_code' }
-      )
-      .select('id, rate_date, account_code, manual_usdt_rate, updated_by, updated_at')
-      .single();
+    const { data, error } = await this.supabase.rpc('upsert_daily_rate', {
+      p_rate_date: rateDate,
+      p_account_code: accountCode,
+      p_manual_usdt_rate: manualUsdtRate,
+      p_reason: reason,
+    });
 
     return { data: (data as DailyRate | null) ?? null, error };
   }
@@ -246,8 +243,9 @@ export class SupabaseService {
     let query = this.supabase
       .from('cash_ledger')
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at, deleted_at, deleted_by, deleted_reason'
       )
+      .is('deleted_at', null)
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(filters.limit ?? 200);
@@ -302,7 +300,7 @@ export class SupabaseService {
         notes: dto.notes ?? null,
       })
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at, deleted_at, deleted_by, deleted_reason'
       )
       .single();
 
@@ -567,6 +565,15 @@ export class SupabaseService {
     return { data: (data as Cutoff[] | null) ?? null, error };
   }
 
+  async getReportingCutoffs(): Promise<QueryResult<ReportingCutoff[]>> {
+    const { data, error } = await this.supabase
+      .from('v_reporting_cutoffs')
+      .select('id, name, start_date, end_date, status')
+      .order('start_date', { ascending: false });
+
+    return { data: (data as ReportingCutoff[] | null) ?? null, error };
+  }
+
   async createCutoff(dto: CreateCutoffDto): Promise<QueryResult<Cutoff>> {
     const { data, error } = await this.supabase
       .from('cutoffs')
@@ -643,10 +650,10 @@ export class SupabaseService {
     return { data: (data as CashLedgerEntry | null) ?? null, error };
   }
 
-  async deleteCashLedgerEntry(entryId: string, reason: string): Promise<QueryResult<boolean>> {
-    const { data, error } = await this.supabase.rpc('delete_cash_ledger_entry', {
-      p_entry_id: entryId,
-      p_reason: reason,
+  async softDeleteCashIncome(dto: SoftDeleteCashIncomeDto): Promise<QueryResult<boolean>> {
+    const { data, error } = await this.supabase.rpc('soft_delete_cash_income', {
+      p_entry_id: dto.p_entry_id,
+      p_reason: dto.p_reason,
     });
 
     return { data: (data as boolean | null) ?? null, error };
@@ -725,15 +732,17 @@ export class SupabaseService {
     rateDate: string,
     bsRate: number,
     countries: { id: string; account_code: string; margin_pct: number; usdt_rate: number | null }[],
-    barinas: { id: string; margin_pct: number; actual_rate: number }[]
-  ): Promise<QueryResult<unknown>> {
+    barinas: { id: string; margin_pct: number; actual_rate: number }[],
+    reason: string
+  ): Promise<QueryResult<string>> {
     const { data, error } = await this.supabase.rpc('save_rate_board', {
       p_rate_date: rateDate,
       p_bs_rate: bsRate,
       p_countries: countries,
       p_barinas: barinas,
+      p_reason: reason,
     });
 
-    return { data: data ?? null, error };
+    return { data: (data as string | null) ?? null, error };
   }
 }

@@ -59,6 +59,14 @@ export interface Cutoff {
   created_at: string;
 }
 
+export interface ReportingCutoff {
+  id: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+  status: CutoffStatus;
+}
+
 export interface CreateCutoffDto {
   name: string;
   start_date: string;
@@ -186,6 +194,14 @@ export interface CashLedgerEntry {
   notes: string | null;
   created_by: string;
   created_at: string;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_reason?: string | null;
+}
+
+export interface SoftDeleteCashIncomeDto {
+  p_entry_id: string;
+  p_reason: string;
 }
 
 export interface CreateCashEntryDto {

@@ -23,23 +23,25 @@ Sistema de gestión y cálculo de tasas de cambio con auditoría automática, co
   - `dashboard/`: Formulario de registro con vista previa de cálculo en vivo.
   - `audit/`: Tabla de historial y auditoría (visible según rol).
 
-## Configuración rápida
+## Configuración y despliegue
 
 1. **Supabase:**
    - Crea un proyecto en **US East (North Virginia)**.
-   - Ejecuta el contenido de `supabase/schema.sql` en el **SQL Editor**.
-   - Configura un ping automático cada 5 días (ej. con `cron-job.org` o `UptimeRobot`) hacia tu endpoint REST de Supabase para evitar pausas por inactividad en el Free Tier.
+   - En un proyecto nuevo, ejecuta `supabase/schema.sql` en el **SQL Editor**. Es el esquema consolidado e incluye las migraciones versionadas.
+   - En un proyecto existente, aplica únicamente las migraciones pendientes en orden; no vuelvas a ejecutar el esquema consolidado sobre datos reales.
+   - La migración 10 crea las tablas de configuración del tablero de tasas, pero no inventa márgenes ni tramos comerciales. Antes de habilitar `/tasas`, carga en `rate_board_configs` y `rate_board_barinas` los valores aprobados por el negocio.
+   - No incluyas credenciales de servicio en el frontend ni en el workflow. Las migraciones se aplican de forma controlada en Supabase antes de publicar la versión frontend.
 
 2. **Variables de entorno:**
    - Actualiza `src/environments/environment.ts` y `src/environments/environment.prod.ts` con tu `supabaseUrl` y `supabaseAnonKey`.
 
 3. **Desarrollo local:**
    ```bash
-   npm install
+   npm ci
    npm start
    ```
 
 4. **Despliegue en Cloudflare Pages:**
-   - Conecta este repositorio en Cloudflare Pages.
-   - Build command: `npm run build`
-   - Build output directory: `dist/tasas-cambios-dorado/browser`
+   - Configura los secretos `CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID` en GitHub Actions.
+   - El workflow ejecuta `npm ci`, `npm run build` y `npm audit --omit=dev` en los Pull Requests hacia `main`; solo despliega a Cloudflare Pages tras un push a `main` o una ejecución manual desde `main`, y si la auditoría de dependencias pasa.
+   - Build output directory: `dist/tasas-cambios-dorado/browser`.

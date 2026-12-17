@@ -65,7 +65,7 @@ interface ComputedBarinasRow {
             <button
               type="button"
               (click)="saveAllRates()"
-              [disabled]="loading() || saving()"
+              [disabled]="loading() || saving() || !auditReason().trim()"
               class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold transition disabled:opacity-50"
             >
               {{ saving() ? 'Guardando...' : 'Guardar Tasas del Día' }}
@@ -91,6 +91,22 @@ interface ComputedBarinasRow {
           </button>
         </div>
       </div>
+
+      @if (canEdit()) {
+        <div class="max-w-2xl">
+          <label for="rate-audit-reason" class="block text-xs font-medium text-slate-700 mb-1">
+            Motivo del cambio (obligatorio para auditoría)
+          </label>
+          <input
+            id="rate-audit-reason"
+            type="text"
+            maxlength="500"
+            [ngModel]="auditReason()"
+            (ngModelChange)="auditReason.set($event)"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          />
+        </div>
+      }
 
       @if (errorMessage()) {
         <div class="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
@@ -341,7 +357,7 @@ interface ComputedBarinasRow {
             <div class="sm:col-span-2">
               <button
                 type="submit"
-                [disabled]="savingManual() || !manualAccountCode() || manualUsdtRate() <= 0"
+                [disabled]="savingManual() || !manualAccountCode() || manualUsdtRate() <= 0 || !auditReason().trim()"
                 class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
               >
                 {{ savingManual() ? 'Guardando...' : 'Guardar Tasa Adicional' }}
@@ -408,6 +424,7 @@ export class TasasComponent implements OnInit {
   readonly savingManual = signal(false);
   readonly errorMessage = signal<string | null>(null);
   readonly successMessage = signal<string | null>(null);
+  readonly auditReason = signal('');
 
   readonly rateDate = signal<string>(getTodayIsoDate());
   readonly bsRate = signal<number>(0);
@@ -614,8 +631,13 @@ export class TasasComponent implements OnInit {
     this.errorMessage.set(null);
     this.successMessage.set(null);
 
-    if (this.bsRate() <= 0) {
+    const reason = this.auditReason().trim();
+    if (!Number.isFinite(this.bsRate()) || this.bsRate() <= 0) {
       this.errorMessage.set('La tasa base en Bs debe ser mayor que 0.');
+      return;
+    }
+    if (!reason) {
+      this.errorMessage.set('El motivo del cambio de tasas es obligatorio.');
       return;
     }
 
@@ -634,20 +656,28 @@ export class TasasComponent implements OnInit {
         actual_rate: row.actualRate,
       }));
 
-      const { error } = await this.supabase.saveRateBoard(
+      const { data, error } = await this.supabase.saveRateBoard(
         this.rateDate(),
         this.bsRate(),
         countriesPayload,
-        barinasPayload
+        barinasPayload,
+        reason
       );
 
-      if (error) {
-        this.errorMessage.set(`No se pudieron guardar las tasas: ${error.message}`);
+      if (error || !data) {
+        this.errorMessage.set(
+          `No se pudieron guardar las tasas: ${error?.message ?? 'No se confirmó el guardado del snapshot.'}`
+        );
         return;
       }
 
       this.successMessage.set(`Tasas del día (${this.rateDate()}) guardadas correctamente.`);
+      this.auditReason.set('');
       await this.loadAll();
+    } catch (error: unknown) {
+      this.errorMessage.set(
+        `No se pudieron guardar las tasas: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
     } finally {
       this.saving.set(false);
     }
@@ -659,8 +689,13 @@ export class TasasComponent implements OnInit {
     }
     const accountCode = this.manualAccountCode();
     const rate = this.manualUsdtRate();
-    if (!accountCode || rate <= 0) {
+    if (!accountCode || !Number.isFinite(rate) || rate <= 0) {
       this.errorMessage.set('Selecciona una moneda válida e ingresa una tasa mayor que 0.');
+      return;
+    }
+    const reason = this.auditReason().trim();
+    if (!reason) {
+      this.errorMessage.set('El motivo del cambio de tasas es obligatorio.');
       return;
     }
 
@@ -669,14 +704,26 @@ export class TasasComponent implements OnInit {
     this.successMessage.set(null);
 
     try {
-      const { error } = await this.supabase.upsertDailyRate(this.rateDate(), accountCode, rate);
-      if (error) {
-        this.errorMessage.set(`Error guardando tasa manual (${accountCode}): ${error.message}`);
+      const { data, error } = await this.supabase.upsertDailyRate(
+        this.rateDate(),
+        accountCode,
+        rate,
+        reason
+      );
+      if (error || !data) {
+        this.errorMessage.set(
+          `Error guardando tasa manual (${accountCode}): ${error?.message ?? 'No se confirmó el cambio de tasa.'}`
+        );
         return;
       }
 
       this.successMessage.set(`Tasa manual de ${accountCode} actualizada a ${rate}.`);
+      this.auditReason.set('');
       await this.loadAll();
+    } catch (error: unknown) {
+      this.errorMessage.set(
+        `Error guardando tasa manual (${accountCode}): ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
     } finally {
       this.savingManual.set(false);
     }

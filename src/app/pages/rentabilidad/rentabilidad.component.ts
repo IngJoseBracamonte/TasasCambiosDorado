@@ -2,10 +2,10 @@ import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
-  Cutoff,
   DailyNetProfit,
   getOrderStatusLabel,
   OrderProfitability,
+  ReportingCutoff,
   roundToDecimals,
 } from '../../models/accounting.models';
 import { SupabaseService } from '../../services/supabase.service';
@@ -18,7 +18,7 @@ import { SupabaseService } from '../../services/supabase.service';
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 class="text-2xl font-bold text-slate-800">Panel Contable de Rentabilidad (Admin)</h1>
+          <h1 class="text-2xl font-bold text-slate-800">Panel Contable de Rentabilidad</h1>
           <p class="text-sm text-slate-500">
             Ingeniería inversa de rentabilidad (USDT entrada − USDT salida − Egresos Bancarios en USDT).
           </p>
@@ -48,9 +48,27 @@ import { SupabaseService } from '../../services/supabase.service';
         </div>
       </div>
 
+      @if (canEdit()) {
+        <div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm">
+          <strong>Edición habilitada</strong> — Puedes corregir los montos de las órdenes desde este reporte.
+          Los cálculos siguen siendo generados por PostgreSQL y cada cambio exige motivo.
+        </div>
+      } @else {
+        <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-sm">
+          <strong>Solo lectura</strong> — Tu rol ({{ currentProfile()?.role }}) permite visualizar el reporte.
+          La edición está reservada para <strong>Control</strong> y <strong>Admin</strong>.
+        </div>
+      }
+
       @if (errorMessage()) {
         <div class="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
           {{ errorMessage() }}
+        </div>
+      }
+
+      @if (successMessage()) {
+        <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
+          {{ successMessage() }}
         </div>
       }
 
@@ -185,6 +203,9 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-3 py-3 text-right">Neta Orden</th>
                   <th class="px-3 py-3 text-right">% Neto</th>
                   <th class="px-3 py-3">Estado</th>
+                  @if (canEdit()) {
+                    <th class="px-3 py-3 text-center">Acciones</th>
+                  }
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200">
@@ -219,6 +240,15 @@ import { SupabaseService } from '../../services/supabase.service';
                         {{ getOrderStatusLabel(row.status) }}
                       </span>
                     </td>
+                    @if (canEdit()) {
+                      <td class="px-3 py-2.5 text-center">
+                        <button type="button" class="px-2 py-1 text-xs bg-amber-600 hover:bg-amber-700 text-white rounded disabled:opacity-50"
+                          [disabled]="saving() === row.order_id"
+                          (click)="openOrderEditor(row)">
+                          Editar montos
+                        </button>
+                      </td>
+                    }
                   </tr>
                 }
               </tbody>
@@ -226,6 +256,66 @@ import { SupabaseService } from '../../services/supabase.service';
           </div>
         }
       </div>
+
+      @if (editingOrder(); as order) {
+        <div class="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            (ngSubmit)="saveOrderEdits()"
+            class="w-full max-w-xl rounded-xl bg-white p-6 shadow-xl space-y-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="profit-edit-title"
+          >
+            <div>
+              <h2 id="profit-edit-title" class="text-lg font-bold text-slate-800">Editar montos de orden</h2>
+              <p class="text-sm text-slate-500">{{ order.origin_account }} → {{ order.destination_account }} · {{ order.operation_date }}</p>
+            </div>
+
+            @if (isClosedCutoff(order)) {
+              <p class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                El corte está cerrado. La corrección quedará auditada y no modificará el snapshot original.
+              </p>
+            }
+
+            <div>
+              <label for="edit-profit-origin" class="mb-1 block text-xs font-medium text-slate-700">Monto recibido en origen</label>
+              <input id="edit-profit-origin" type="number" min="0.0001" step="0.0001" required
+                [ngModel]="editAmountReceived()" (ngModelChange)="editAmountReceived.set(+$event)"
+                name="editAmountReceived" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label for="edit-profit-destination" class="mb-1 block text-xs font-medium text-slate-700">Monto a entregar en destino</label>
+              <input id="edit-profit-destination" type="number" min="0.0001" step="0.0001" required
+                [ngModel]="editAmountToDeliver()" (ngModelChange)="editAmountToDeliver.set(+$event)"
+                name="editAmountToDeliver" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label for="edit-profit-quote" class="mb-1 block text-xs font-medium text-slate-700">
+                {{ order.bot_quote_mode === 'RATE' ? 'Tasa de la orden' : 'Valor de tarifa / porcentaje' }}
+              </label>
+              <input id="edit-profit-quote" type="number"
+                [min]="order.bot_quote_mode === 'RATE' ? 0.0001 : 0"
+                step="0.0001" required
+                [ngModel]="editBotQuoteValue()" (ngModelChange)="editBotQuoteValue.set(+$event)"
+                name="editBotQuoteValue" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label for="edit-profit-reason" class="mb-1 block text-xs font-medium text-slate-700">Motivo de corrección (obligatorio)</label>
+              <textarea id="edit-profit-reason" required maxlength="500" rows="3"
+                [ngModel]="editReason()" (ngModelChange)="editReason.set($event)"
+                name="editReason" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" (click)="closeOrderEditor()" [disabled]="saving() === order.order_id"
+                class="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Cancelar</button>
+              <button type="submit" [disabled]="saving() === order.order_id || !editReason().trim()"
+                class="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {{ saving() === order.order_id ? 'Guardando...' : 'Guardar corrección' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      }
     </div>
   `,
 })
@@ -234,12 +324,26 @@ export class RentabilidadComponent implements OnInit {
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
 
+  readonly currentProfile = this.supabase.currentProfile;
+  readonly successMessage = signal('');
+
+  readonly canEdit = computed(() => {
+    const role = this.currentProfile()?.role;
+    return role === 'admin' || role === 'operador_control';
+  });
+
   readonly dailyProfit = signal<DailyNetProfit[]>([]);
   readonly orderProfit = signal<OrderProfitability[]>([]);
-  readonly cutoffs = signal<Cutoff[]>([]);
+  readonly cutoffs = signal<ReportingCutoff[]>([]);
   readonly selectedCutoffId = signal<string>('');
   readonly loading = signal(false);
   readonly errorMessage = signal('');
+  readonly saving = signal<string | null>(null);
+  readonly editingOrder = signal<OrderProfitability | null>(null);
+  readonly editAmountReceived = signal(0);
+  readonly editAmountToDeliver = signal(0);
+  readonly editBotQuoteValue = signal(0);
+  readonly editReason = signal('');
 
   readonly filteredOrderProfit = computed(() => {
     const cutoffId = this.selectedCutoffId();
@@ -285,24 +389,109 @@ export class RentabilidadComponent implements OnInit {
   async loadProfitability(): Promise<void> {
     this.loading.set(true);
     this.errorMessage.set('');
+    this.successMessage.set('');
+    try {
+      const [dailyRes, orderRes, cutoffsRes] = await Promise.all([
+        this.supabase.getDailyNetProfit(),
+        this.supabase.getOrderProfitability(),
+        this.supabase.getReportingCutoffs(),
+      ]);
 
-    const [dailyRes, orderRes, cutoffsRes] = await Promise.all([
-      this.supabase.getDailyNetProfit(),
-      this.supabase.getOrderProfitability(),
-      this.supabase.getCutoffs(),
-    ]);
+      const firstError = dailyRes.error ?? orderRes.error ?? cutoffsRes.error;
+      if (firstError) {
+        this.errorMessage.set(`Error cargando reportes de rentabilidad: ${firstError.message}`);
+        return;
+      }
 
-    this.loading.set(false);
+      this.cutoffs.set(cutoffsRes.data ?? []);
+      this.dailyProfit.set(dailyRes.data ?? []);
+      this.orderProfit.set(orderRes.data ?? []);
+    } catch (error: unknown) {
+      this.errorMessage.set(
+        `Error cargando reportes de rentabilidad: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.loading.set(false);
+    }
+  }
 
-    const firstError = dailyRes.error ?? orderRes.error ?? cutoffsRes.error;
-    if (firstError) {
-      this.errorMessage.set(`Error cargando reportes de rentabilidad: ${firstError.message}`);
+  isClosedCutoff(order: OrderProfitability): boolean {
+    return this.cutoffs().some(
+      (cutoff) => cutoff.id === order.cutoff_id && cutoff.status === 'CERRADO'
+    );
+  }
+
+  openOrderEditor(order: OrderProfitability): void {
+    if (!this.canEdit()) {
+      return;
+    }
+    this.editingOrder.set(order);
+    this.editAmountReceived.set(Number(order.amount_received_origin));
+    this.editAmountToDeliver.set(Number(order.amount_to_deliver_dest));
+    this.editBotQuoteValue.set(Number(order.bot_quote_value));
+    this.editReason.set('');
+    this.errorMessage.set('');
+    this.successMessage.set('');
+  }
+
+  closeOrderEditor(): void {
+    this.editingOrder.set(null);
+    this.errorMessage.set('');
+  }
+
+  async saveOrderEdits(): Promise<void> {
+    const order = this.editingOrder();
+    if (!order || !this.canEdit()) {
       return;
     }
 
-    this.cutoffs.set(cutoffsRes.data ?? []);
+    const amountReceived = Number(this.editAmountReceived());
+    const amountToDeliver = Number(this.editAmountToDeliver());
+    const quoteValue = Number(this.editBotQuoteValue());
+    const reason = this.editReason().trim();
+    if (
+      !Number.isFinite(amountReceived) || amountReceived <= 0 ||
+      !Number.isFinite(amountToDeliver) || amountToDeliver <= 0
+    ) {
+      this.errorMessage.set('Los montos deben ser números mayores que cero.');
+      return;
+    }
+    if (
+      !Number.isFinite(quoteValue) || quoteValue < 0 ||
+      (order.bot_quote_mode === 'RATE' && quoteValue <= 0)
+    ) {
+      this.errorMessage.set('El valor no puede ser negativo y la tasa debe ser mayor que cero.');
+      return;
+    }
+    if (!reason) {
+      this.errorMessage.set('El motivo de corrección es obligatorio.');
+      return;
+    }
 
-    this.dailyProfit.set(dailyRes.data ?? []);
-    this.orderProfit.set(orderRes.data ?? []);
+    this.saving.set(order.order_id);
+    this.errorMessage.set('');
+    try {
+      const { data, error } = await this.supabase.updateRemittanceOrder({
+        p_order_id: order.order_id,
+        p_amount_received_origin: amountReceived,
+        p_amount_to_deliver_dest: amountToDeliver,
+        p_bot_quote_value: quoteValue,
+        p_voucher_date: order.voucher_date ?? null,
+        p_processed_date: order.processed_date ?? null,
+        p_reason: reason,
+      });
+      if (error) throw error;
+      if (!data) throw new Error('No se confirmó la actualización de la orden.');
+
+      this.editingOrder.set(null);
+      await this.loadProfitability();
+      this.successMessage.set('Montos de la orden actualizados y auditados.');
+    } catch (error: unknown) {
+      this.errorMessage.set(
+        `Error guardando la corrección: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.saving.set(null);
+    }
   }
 }
