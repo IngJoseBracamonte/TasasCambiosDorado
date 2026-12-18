@@ -49,23 +49,11 @@ interface ComputedBarinasRow {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <div class="flex items-center gap-2 bg-white border border-slate-300 rounded-lg px-3 py-1.5">
-            <label for="rate-date" class="text-xs font-semibold text-slate-600">Fecha Tasa:</label>
-            <input
-              id="rate-date"
-              type="date"
-              [ngModel]="rateDate()"
-              (ngModelChange)="rateDate.set($event)"
-              [disabled]="!canEdit()"
-              class="text-sm text-slate-800 bg-transparent focus:outline-none disabled:opacity-70"
-            />
-          </div>
-
           @if (canEdit()) {
             <button
               type="button"
               (click)="saveAllRates()"
-              [disabled]="loading() || saving() || !auditReason().trim()"
+              [disabled]="loading() || saving()"
               class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold transition disabled:opacity-50"
             >
               {{ saving() ? 'Guardando...' : 'Guardar Tasas del Día' }}
@@ -91,22 +79,6 @@ interface ComputedBarinasRow {
           </button>
         </div>
       </div>
-
-      @if (canEdit()) {
-        <div class="max-w-2xl">
-          <label for="rate-audit-reason" class="block text-xs font-medium text-slate-700 mb-1">
-            Motivo del cambio (opcional para auditoría)
-          </label>
-          <input
-            id="rate-audit-reason"
-            type="text"
-            maxlength="500"
-            [ngModel]="auditReason()"
-            (ngModelChange)="auditReason.set($event)"
-            class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          />
-        </div>
-      }
 
       @if (errorMessage()) {
         <div class="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
@@ -357,7 +329,7 @@ interface ComputedBarinasRow {
             <div class="sm:col-span-2">
               <button
                 type="submit"
-                [disabled]="savingManual() || !manualAccountCode() || manualUsdtRate() <= 0 || !auditReason().trim()"
+                [disabled]="savingManual() || !manualAccountCode() || manualUsdtRate() <= 0"
                 class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
               >
                 {{ savingManual() ? 'Guardando...' : 'Guardar Tasa Adicional' }}
@@ -369,19 +341,38 @@ interface ComputedBarinasRow {
 
       <!-- Historial de Tasas Guardadas (Auditoría) -->
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div class="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+        <div class="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 class="text-base font-bold text-slate-800">Historial de Tasas Guardadas (Auditoría)</h2>
             <p class="text-xs text-slate-500">
               Cada guardado registra una foto inmutable en la base de datos y queda trazado en la bitácora de Auditoría.
             </p>
           </div>
-          <span class="text-xs font-medium text-slate-500">{{ snapshots().length }} registros</span>
+          <div class="flex items-center gap-2">
+            <label for="history-date-filter" class="text-xs font-semibold text-slate-600">Filtrar por fecha:</label>
+            <input
+              id="history-date-filter"
+              type="date"
+              [ngModel]="historyDateFilter()"
+              (ngModelChange)="historyDateFilter.set($event)"
+              class="rounded-lg border border-slate-300 px-2.5 py-1 text-xs text-slate-800 bg-white"
+            />
+            @if (historyDateFilter()) {
+              <button
+                type="button"
+                (click)="historyDateFilter.set('')"
+                class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs text-slate-700"
+              >
+                Todas
+              </button>
+            }
+            <span class="text-xs font-medium text-slate-500 ml-1">{{ filteredSnapshots().length }} registros</span>
+          </div>
         </div>
 
-        @if (snapshots().length === 0) {
+        @if (filteredSnapshots().length === 0) {
           <div class="p-6 text-center text-sm text-slate-500">
-            Aún no hay guardados registrados en el historial. Presiona "Guardar Tasas del Día" para crear el primero.
+            No hay guardados registrados para el filtro seleccionado.
           </div>
         } @else {
           <div class="overflow-x-auto">
@@ -395,7 +386,7 @@ interface ComputedBarinasRow {
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
-                @for (snap of snapshots(); track snap.id) {
+                @for (snap of filteredSnapshots(); track snap.id) {
                   <tr class="hover:bg-slate-50">
                     <td class="px-4 py-2.5 font-mono text-xs text-slate-700">{{ snap.rate_date }}</td>
                     <td class="px-4 py-2.5 text-xs text-slate-600">{{ snap.saved_at | date: 'dd/MM/yyyy HH:mm' }}</td>
@@ -427,6 +418,15 @@ export class TasasComponent implements OnInit {
   readonly auditReason = signal('');
 
   readonly rateDate = signal<string>(getTodayIsoDate());
+  readonly historyDateFilter = signal<string>('');
+  readonly filteredSnapshots = computed(() => {
+    const f = this.historyDateFilter().trim();
+    const list = this.snapshots();
+    if (!f) {
+      return list;
+    }
+    return list.filter((s) => s.rate_date === f);
+  });
   readonly bsRate = signal<number>(0);
 
   readonly configs = signal<RateBoardCountryConfig[]>([]);
