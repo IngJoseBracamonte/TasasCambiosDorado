@@ -247,13 +247,25 @@ import { SupabaseService } from '../../services/supabase.service';
                     </td>
                     <td class="px-6 py-3 text-slate-700">{{ row.owner_name }}</td>
                     <td class="px-6 py-3 text-right">
-                      <button
-                        type="button"
-                        (click)="goToAccountMovements(row.owner_account_id)"
-                        class="inline-flex items-center px-3 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-800 text-xs font-semibold transition"
-                      >
-                        Movimientos ({{ row.movements_count }})
-                      </button>
+                      <div class="inline-flex items-center gap-1.5">
+                        @if (canEditOpeningBalance()) {
+                          <button
+                            type="button"
+                            (click)="editOpeningBalance(row)"
+                            class="inline-flex items-center px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium transition"
+                            title="Modificar balance inicial"
+                          >
+                            Editar Inicial
+                          </button>
+                        }
+                        <button
+                          type="button"
+                          (click)="goToAccountMovements(row.owner_account_id)"
+                          class="inline-flex items-center px-3 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-800 text-xs font-semibold transition"
+                        >
+                          Movimientos ({{ row.movements_count }})
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 }
@@ -703,6 +715,40 @@ export class CierreCajaComponent implements OnInit {
   );
 
   async ngOnInit(): Promise<void> {
+    await this.loadAll();
+  }
+
+  canEditOpeningBalance(): boolean {
+    const role = this.supabase.currentProfile()?.role;
+    return role === 'admin' || role === 'operador_control';
+  }
+
+  async editOpeningBalance(row: OwnerAccountBalance): Promise<void> {
+    const input = window.prompt(
+      `Modificar Balance Inicial de "${row.account_name}" (${row.owner_name} - ${row.account_code})\n\nBalance inicial actual: ${row.opening_balance}\nIngresa el nuevo balance inicial:`,
+      String(row.opening_balance)
+    );
+    if (input === null) {
+      return;
+    }
+    const parsed = Number(input.replace(',', '.').trim());
+    if (!Number.isFinite(parsed)) {
+      this.errorMessage.set('El balance inicial ingresado no es un número válido.');
+      return;
+    }
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const { error } = await this.supabase.updateOwnerAccountOpeningBalance(
+      row.owner_account_id,
+      parsed
+    );
+    if (error) {
+      this.errorMessage.set(`Error al actualizar balance inicial: ${error.message}`);
+      return;
+    }
+    this.successMessage.set(
+      `Balance inicial de ${row.account_name} actualizado a ${parsed.toFixed(2)} ${row.account_code}.`
+    );
     await this.loadAll();
   }
 

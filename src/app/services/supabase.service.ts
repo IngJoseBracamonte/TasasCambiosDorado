@@ -385,6 +385,22 @@ export class SupabaseService {
     return { data: (data as OwnerAccount | null) ?? null, error };
   }
 
+  async updateOwnerAccountOpeningBalance(
+    ownerAccountId: string,
+    openingBalance: number
+  ): Promise<QueryResult<OwnerAccount>> {
+    const { data, error } = await this.supabase
+      .from('owner_accounts')
+      .update({ opening_balance: openingBalance })
+      .eq('id', ownerAccountId)
+      .select(
+        'id, owner_name, account_name, account_code, opening_balance, is_active, created_by, created_at'
+      )
+      .maybeSingle();
+
+    return { data: (data as OwnerAccount | null) ?? null, error };
+  }
+
   async getOwnerAccountsBalance(): Promise<QueryResult<OwnerAccountBalance[]>> {
     const { data, error } = await this.supabase
       .from('v_owner_accounts_balance')

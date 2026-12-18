@@ -556,17 +556,29 @@ export class TasasComponent implements OnInit {
       this.barinas.set(barinasList);
       this.accounts.set(accountsList);
       this.dailyRates.set(dailyRatesList);
-      this.snapshots.set(snapshotsRes.data ?? []);
+      const snapshotsList = snapshotsRes.data ?? [];
+      this.snapshots.set(snapshotsList);
 
       const latestRateByAccount = this.buildLatestRateMap(dailyRatesList, accountsList);
+      const latestSnap = snapshotsList[0];
 
-      this.bsRate.set(latestRateByAccount['VES'] ?? 0);
+      this.bsRate.set(latestSnap ? Number(latestSnap.bs_rate) : (latestRateByAccount['VES'] ?? 0));
+
+      const snapRatesMap: Record<string, number> = {};
+      if (latestSnap?.countries_snapshot) {
+        for (const item of latestSnap.countries_snapshot) {
+          if (item.usdt_rate !== null && item.usdt_rate !== undefined && Number(item.usdt_rate) > 0) {
+            snapRatesMap[item.account_code] = Number(item.usdt_rate);
+          }
+        }
+      }
 
       const nextCountryRates: Record<string, number> = {};
       const nextCountryMargins: Record<string, number> = {};
       for (const cfg of configsList) {
         if (cfg.row_group !== 'DIRECT_BS') {
-          nextCountryRates[cfg.account_code] = latestRateByAccount[cfg.account_code] ?? 0;
+          nextCountryRates[cfg.account_code] =
+            snapRatesMap[cfg.account_code] ?? latestRateByAccount[cfg.account_code] ?? 0;
         }
         nextCountryMargins[cfg.id] = Number(cfg.margin_pct);
       }
