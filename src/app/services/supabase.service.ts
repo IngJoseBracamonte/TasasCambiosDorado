@@ -4,6 +4,8 @@ import { environment } from '../../environments/environment';
 import {
   AuditLog,
   BinanceAccount,
+  CreateBinanceAccountDto,
+  UpdateBinanceAccountDto,
   CashCategory,
   CashEntryType,
   CashLedgerEntry,
@@ -143,11 +145,59 @@ export class SupabaseService {
   async getBinanceAccounts(): Promise<QueryResult<BinanceAccount[]>> {
     const { data, error } = await this.supabase
       .from('binance_accounts')
-      .select('code, name, ves_operation, default_usdt_rate, is_active, created_at, updated_at')
+      .select('code, name, ves_operation, default_usdt_rate, is_active, can_receive, can_send, created_at, updated_at')
       .eq('is_active', true)
       .order('code', { ascending: true });
 
     return { data: (data as BinanceAccount[] | null) ?? null, error };
+  }
+
+  async getAllBinanceAccounts(): Promise<QueryResult<BinanceAccount[]>> {
+    const { data, error } = await this.supabase
+      .from('binance_accounts')
+      .select('code, name, ves_operation, default_usdt_rate, is_active, can_receive, can_send, created_at, updated_at')
+      .order('code', { ascending: true });
+
+    return { data: (data as BinanceAccount[] | null) ?? null, error };
+  }
+
+  async createBinanceAccount(
+    dto: CreateBinanceAccountDto
+  ): Promise<QueryResult<BinanceAccount>> {
+    const payload = {
+      code: dto.code.trim().toUpperCase(),
+      name: dto.name.trim(),
+      ves_operation: dto.ves_operation,
+      default_usdt_rate: dto.default_usdt_rate,
+      is_active: dto.is_active ?? true,
+      can_receive: dto.can_receive,
+      can_send: dto.can_send,
+    };
+    const { data, error } = await this.supabase
+      .from('binance_accounts')
+      .insert(payload)
+      .select('code, name, ves_operation, default_usdt_rate, is_active, can_receive, can_send, created_at, updated_at')
+      .single();
+
+    return { data: (data as BinanceAccount | null) ?? null, error };
+  }
+
+  async updateBinanceAccount(
+    code: string,
+    dto: UpdateBinanceAccountDto
+  ): Promise<QueryResult<BinanceAccount>> {
+    const payload: UpdateBinanceAccountDto = { ...dto };
+    if (payload.name !== undefined) {
+      payload.name = payload.name.trim();
+    }
+    const { data, error } = await this.supabase
+      .from('binance_accounts')
+      .update(payload)
+      .eq('code', code)
+      .select('code, name, ves_operation, default_usdt_rate, is_active, can_receive, can_send, created_at, updated_at')
+      .single();
+
+    return { data: (data as BinanceAccount | null) ?? null, error };
   }
 
   async getDailyRates(): Promise<QueryResult<DailyRate[]>> {

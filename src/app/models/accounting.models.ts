@@ -88,8 +88,29 @@ export interface BinanceAccount {
   ves_operation: VesOperation;
   default_usdt_rate: number;
   is_active: boolean;
+  can_receive: boolean;
+  can_send: boolean;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface CreateBinanceAccountDto {
+  code: string;
+  name: string;
+  ves_operation: VesOperation;
+  default_usdt_rate: number;
+  is_active?: boolean;
+  can_receive: boolean;
+  can_send: boolean;
+}
+
+export interface UpdateBinanceAccountDto {
+  name?: string;
+  ves_operation?: VesOperation;
+  default_usdt_rate?: number;
+  is_active?: boolean;
+  can_receive?: boolean;
+  can_send?: boolean;
 }
 
 export interface DailyRate {

@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, effect, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BinanceAccount,
@@ -159,7 +159,7 @@ export interface RemittanceFormSubmission {
           required
           class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
         >
-          @for (acc of accounts(); track acc.code) {
+          @for (acc of visibleOriginAccounts(); track acc.code) {
             <option [value]="acc.code">{{ acc.code }} — {{ acc.name }}</option>
           }
         </select>
@@ -322,14 +322,39 @@ export class RemittanceOrderFormComponent {
           isOwnerAccountCompatible(oa.account_code, this.originAccount())
       )
   );
+  readonly visibleOriginAccounts = computed(() =>
+    this.accounts().filter((account) => account.is_active && account.can_receive !== false)
+  );
   readonly visibleDestinationAccounts = computed(() =>
     this.accounts().filter(
-      (account) => this.calculationMode() !== 'INVERSE' || account.code === 'VES'
+      (account) =>
+        account.is_active &&
+        account.can_send !== false &&
+        (this.calculationMode() !== 'INVERSE' || account.code === 'VES')
     )
   );
   readonly selectedOriginAccount = computed(() =>
+    this.visibleOriginAccounts().find((account) => account.code === this.originAccount()) ??
     this.accounts().find((account) => account.code === this.originAccount())
   );
+
+  constructor() {
+    effect(() => {
+      const origins = this.visibleOriginAccounts();
+      if (origins.length > 0 && !origins.some((a) => a.code === this.originAccount())) {
+        this.originAccount.set(origins[0].code);
+      }
+      const destinations = this.visibleDestinationAccounts();
+      if (
+        destinations.length > 0 &&
+        !destinations.some((a) => a.code === this.destinationAccount())
+      ) {
+        const fallbackDest =
+          destinations.find((a) => a.code !== this.originAccount()) ?? destinations[0];
+        this.destinationAccount.set(fallbackDest.code);
+      }
+    });
+  }
   readonly displayAmountReceived = computed(() => {
     if (this.calculationMode() !== 'INVERSE') {
       return this.amountReceivedOrigin();
@@ -401,14 +426,16 @@ export class RemittanceOrderFormComponent {
     }
     if (selected.account_code === 'USD') {
       if (!this.originAccount().startsWith('USD')) {
-        const firstUsd = this.accounts().find((account) => account.code.startsWith('USD'));
+        const firstUsd = this.visibleOriginAccounts().find((account) =>
+          account.code.startsWith('USD')
+        );
         if (firstUsd) {
           this.originAccount.set(firstUsd.code);
         }
       }
       return;
     }
-    if (this.accounts().some((account) => account.code === selected.account_code)) {
+    if (this.visibleOriginAccounts().some((account) => account.code === selected.account_code)) {
       this.originAccount.set(selected.account_code);
     }
   }
@@ -432,8 +459,16 @@ export class RemittanceOrderFormComponent {
     this.operationDate.set(getTodayIsoDate());
     this.voucherDate.set(getTodayIsoDate());
     this.cutoffPeriod.set(getCurrentCutoffPeriod());
-    this.originAccount.set('COP');
-    this.destinationAccount.set('VES');
+    const origins = this.visibleOriginAccounts();
+    const defaultOrigin = origins.some((a) => a.code === 'COP')
+      ? 'COP'
+      : (origins[0]?.code ?? 'COP');
+    const destinations = this.visibleDestinationAccounts();
+    const defaultDest = destinations.some((a) => a.code === 'VES')
+      ? 'VES'
+      : (destinations.find((a) => a.code !== defaultOrigin)?.code ?? destinations[0]?.code ?? 'VES');
+    this.originAccount.set(defaultOrigin);
+    this.destinationAccount.set(defaultDest);
     this.originOwnerAccountId.set('');
     this.originCurrencyFilterActive.set(false);
     this.botQuoteMode.set('RATE');
@@ -451,6 +486,14 @@ export class RemittanceOrderFormComponent {
     const amountReceivedOrigin =
       mode === 'INVERSE' ? this.displayAmountReceived() : this.amountReceivedOrigin();
 
+    if (!this.visibleOriginAccounts().some((a) => a.code === this.originAccount())) {
+      this.errorMessage.set('La moneda origen seleccionada no está habilitada para recibir.');
+      return;
+    }
+    if (!this.visibleDestinationAccounts().some((a) => a.code === this.destinationAccount())) {
+      this.errorMessage.set('La moneda destino seleccionada no está habilitada para enviar.');
+      return;
+    }
     if (this.originAccount() === this.destinationAccount()) {
       this.errorMessage.set('La moneda origen y la moneda destino deben ser distintas.');
       return;

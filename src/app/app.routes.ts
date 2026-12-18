@@ -6,6 +6,7 @@ import { CajaComponent } from './pages/caja/caja.component';
 import { CierreCajaComponent } from './pages/cierre-caja/cierre-caja.component';
 import { CortesComponent } from './pages/cortes/cortes.component';
 import { LoginComponent } from './pages/login/login.component';
+import { MonedasComponent } from './pages/monedas/monedas.component';
 import { OperadorBsComponent } from './pages/operador-bs/operador-bs.component';
 import { RentabilidadComponent } from './pages/rentabilidad/rentabilidad.component';
 import { TasasComponent } from './pages/tasas/tasas.component';
@@ -35,6 +36,11 @@ export const routes: Routes = [
   {
     path: 'cortes',
     component: CortesComponent,
+    canActivate: [roleGuard(['admin', 'operador_control'])],
+  },
+  {
+    path: 'monedas',
+    component: MonedasComponent,
     canActivate: [roleGuard(['admin', 'operador_control'])],
   },
   {

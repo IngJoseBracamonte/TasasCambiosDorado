@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS public.binance_accounts (
     CHECK (ves_operation IN ('MULTIPLY', 'DIVIDE')),
   default_usdt_rate NUMERIC(14, 4) NOT NULL CHECK (default_usdt_rate > 0),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  can_receive BOOLEAN NOT NULL DEFAULT TRUE,
+  can_send BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -128,6 +130,8 @@ ALTER TABLE public.binance_accounts ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "binance_accounts_select_authenticated" ON public.binance_accounts;
 DROP POLICY IF EXISTS "binance_accounts_insert_admin" ON public.binance_accounts;
 DROP POLICY IF EXISTS "binance_accounts_update_admin" ON public.binance_accounts;
+DROP POLICY IF EXISTS "binance_accounts_insert_admin_control" ON public.binance_accounts;
+DROP POLICY IF EXISTS "binance_accounts_update_admin_control" ON public.binance_accounts;
 DROP POLICY IF EXISTS "binance_accounts_delete_admin" ON public.binance_accounts;
 
 CREATE POLICY "binance_accounts_select_authenticated"
@@ -135,16 +139,16 @@ CREATE POLICY "binance_accounts_select_authenticated"
   TO authenticated
   USING (public.current_user_role() IN ('admin', 'atencion_cliente', 'operador_bs', 'operador_control'));
 
-CREATE POLICY "binance_accounts_insert_admin"
+CREATE POLICY "binance_accounts_insert_admin_control"
   ON public.binance_accounts FOR INSERT
   TO authenticated
-  WITH CHECK (public.current_user_role() = 'admin');
+  WITH CHECK (public.current_user_role() IN ('admin', 'operador_control'));
 
-CREATE POLICY "binance_accounts_update_admin"
+CREATE POLICY "binance_accounts_update_admin_control"
   ON public.binance_accounts FOR UPDATE
   TO authenticated
-  USING (public.current_user_role() = 'admin')
-  WITH CHECK (public.current_user_role() = 'admin');
+  USING (public.current_user_role() IN ('admin', 'operador_control'))
+  WITH CHECK (public.current_user_role() IN ('admin', 'operador_control'));
 
 CREATE POLICY "binance_accounts_delete_admin"
   ON public.binance_accounts FOR DELETE
