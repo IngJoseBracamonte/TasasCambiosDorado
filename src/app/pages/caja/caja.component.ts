@@ -393,8 +393,8 @@ interface NonVesOrderQueueItem {
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="TO_USDT">Moneda → USDT (Egreso moneda / Ingreso USDT)</option>
-                  <option value="FROM_USDT">USDT → Moneda (Egreso USDT / Ingreso moneda)</option>
+                  <option value="TO_USDT">Compra USDT (Moneda → USDT · Ingreso USDT / Egreso moneda)</option>
+                  <option value="FROM_USDT">Venta USDT (USDT → Moneda · Egreso USDT / Ingreso moneda)</option>
                 </select>
               </div>
 
@@ -1501,7 +1501,7 @@ export class CajaComponent implements OnInit {
   readonly p2pDate = signal(getTodayIsoDate());
   readonly p2pCutoff = signal(getCurrentCutoffPeriod());
   readonly p2pCurrencyAccount = signal('BRL');
-  readonly p2pDirection = signal<P2pDirection>('FROM_USDT');
+  readonly p2pDirection = signal<P2pDirection>('TO_USDT');
   readonly p2pOwnerAccountId = signal('');
   readonly p2pUsdtOwnerAccountId = signal('');
   readonly p2pCurrencyAmount = signal<number>(0);
