@@ -95,7 +95,7 @@ interface ComputedBarinasRow {
       @if (canEdit()) {
         <div class="max-w-2xl">
           <label for="rate-audit-reason" class="block text-xs font-medium text-slate-700 mb-1">
-            Motivo del cambio (obligatorio para auditoría)
+            Motivo del cambio (opcional para auditoría)
           </label>
           <input
             id="rate-audit-reason"
@@ -649,8 +649,7 @@ export class TasasComponent implements OnInit {
       return;
     }
     if (!reason) {
-      this.errorMessage.set('El motivo del cambio de tasas es obligatorio.');
-      return;
+      // Motivo opcional: se registra con valor por defecto en auditoría
     }
 
     this.saving.set(true);
@@ -707,8 +706,7 @@ export class TasasComponent implements OnInit {
     }
     const reason = this.auditReason().trim();
     if (!reason) {
-      this.errorMessage.set('El motivo del cambio de tasas es obligatorio.');
-      return;
+      // Motivo opcional: se registra con valor por defecto en auditoría
     }
 
     this.savingManual.set(true);
