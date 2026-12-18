@@ -393,8 +393,8 @@ interface NonVesOrderQueueItem {
                   required
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="TO_USDT">Compra USDT (Moneda → USDT · Ingreso USDT / Egreso moneda)</option>
-                  <option value="FROM_USDT">Venta USDT (USDT → Moneda · Egreso USDT / Ingreso moneda)</option>
+                  <option value="TO_USDT">Compra USDT (Sale Moneda / Entra USDT)</option>
+                  <option value="FROM_USDT">Venta USDT (Sale USDT / Entra Moneda)</option>
                 </select>
               </div>
 
