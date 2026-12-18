@@ -2,9 +2,12 @@ import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  BinanceAccount,
   DailyNetProfit,
   getOrderStatusLabel,
+  isOwnerAccountCompatible,
   OrderProfitability,
+  OwnerAccount,
   ReportingCutoff,
   roundToDecimals,
 } from '../../models/accounting.models';
@@ -241,12 +244,19 @@ import { SupabaseService } from '../../services/supabase.service';
                       </span>
                     </td>
                     @if (canEdit()) {
-                      <td class="px-3 py-2.5 text-center">
-                        <button type="button" class="px-2 py-1 text-xs bg-amber-600 hover:bg-amber-700 text-white rounded disabled:opacity-50"
-                          [disabled]="saving() === row.order_id"
-                          (click)="openOrderEditor(row)">
-                          Editar montos
-                        </button>
+                      <td class="px-3 py-2.5 text-center whitespace-nowrap">
+                        <div class="inline-flex items-center gap-1.5">
+                          <button type="button" class="px-2 py-1 text-xs bg-amber-600 hover:bg-amber-700 text-white rounded disabled:opacity-50"
+                            [disabled]="saving() === row.order_id"
+                            (click)="openOrderEditor(row)">
+                            Editar
+                          </button>
+                          <button type="button" class="px-2 py-1 text-xs bg-red-600 hover:bg-red-700 text-white rounded disabled:opacity-50"
+                            [disabled]="saving() === row.order_id"
+                            (click)="openCancelModal(row)">
+                            Anular
+                          </button>
+                        </div>
                       </td>
                     }
                   </tr>
@@ -267,7 +277,7 @@ import { SupabaseService } from '../../services/supabase.service';
             aria-labelledby="profit-edit-title"
           >
             <div>
-              <h2 id="profit-edit-title" class="text-lg font-bold text-slate-800">Editar montos de orden</h2>
+              <h2 id="profit-edit-title" class="text-lg font-bold text-slate-800">Editar orden</h2>
               <p class="text-sm text-slate-500">{{ order.origin_account }} → {{ order.destination_account }} · {{ order.operation_date }}</p>
             </div>
 
@@ -276,6 +286,38 @@ import { SupabaseService } from '../../services/supabase.service';
                 El corte está cerrado. La corrección quedará auditada y no modificará el snapshot original.
               </p>
             }
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label for="edit-profit-origin-acc" class="mb-1 block text-xs font-medium text-slate-700">Moneda Origen (Recibida)</label>
+                <select id="edit-profit-origin-acc" [ngModel]="editOriginAccount()" (ngModelChange)="onEditOriginAccountChange($event)"
+                  name="editOriginAccount" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                  @for (acc of visibleOriginAccounts(); track acc.code) {
+                    <option [value]="acc.code">{{ acc.code }} — {{ acc.name }}</option>
+                  }
+                </select>
+              </div>
+              <div>
+                <label for="edit-profit-dest-acc" class="mb-1 block text-xs font-medium text-slate-700">Moneda Destino (A Entregar)</label>
+                <select id="edit-profit-dest-acc" [ngModel]="editDestinationAccount()" (ngModelChange)="editDestinationAccount.set($event)"
+                  name="editDestinationAccount" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                  @for (acc of visibleDestinationAccounts(); track acc.code) {
+                    <option [value]="acc.code">{{ acc.code }} — {{ acc.name }}</option>
+                  }
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label for="edit-profit-owner-acc" class="mb-1 block text-xs font-medium text-slate-700">Cuenta de Entrada (Dueño)</label>
+              <select id="edit-profit-owner-acc" [ngModel]="editOriginOwnerAccountId()" (ngModelChange)="editOriginOwnerAccountId.set($event)"
+                name="editOriginOwnerAccountId" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="">Sin Dueño (Directo Jefe / Externo)</option>
+                @for (oa of compatibleOwnerAccounts(); track oa.id) {
+                  <option [value]="oa.id">{{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})</option>
+                }
+              </select>
+            </div>
 
             <div>
               <label for="edit-profit-origin" class="mb-1 block text-xs font-medium text-slate-700">Monto recibido en origen</label>
@@ -316,6 +358,43 @@ import { SupabaseService } from '../../services/supabase.service';
           </form>
         </div>
       }
+
+      @if (cancellingOrder(); as order) {
+        <div class="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            (ngSubmit)="confirmCancelOrder()"
+            class="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="profit-cancel-title"
+          >
+            <div>
+              <h2 id="profit-cancel-title" class="text-lg font-bold text-red-700">Anular orden</h2>
+              <p class="text-sm text-slate-600 mt-1">
+                {{ order.origin_account }} → {{ order.destination_account }} · {{ order.operation_date }}
+              </p>
+              <p class="text-xs text-slate-500 mt-1">
+                Se anulará la orden y su ingreso automático en Caja. Esta acción queda registrada en Auditoría.
+              </p>
+            </div>
+            <div>
+              <label for="cancel-order-reason" class="mb-1 block text-xs font-medium text-slate-700">Motivo de anulación (obligatorio)</label>
+              <textarea id="cancel-order-reason" required maxlength="500" rows="3"
+                [ngModel]="cancelReason()" (ngModelChange)="cancelReason.set($event)"
+                name="cancelReason" placeholder="Ej: Registrada por error, correspondía a VES"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
+            </div>
+            <div class="flex justify-end gap-2">
+              <button type="button" (click)="closeCancelModal()" [disabled]="saving() === order.order_id"
+                class="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Volver</button>
+              <button type="submit" [disabled]="saving() === order.order_id || !cancelReason().trim()"
+                class="rounded-lg bg-red-600 hover:bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {{ saving() === order.order_id ? 'Anulando...' : 'Confirmar anulación' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      }
     </div>
   `,
 })
@@ -335,15 +414,37 @@ export class RentabilidadComponent implements OnInit {
   readonly dailyProfit = signal<DailyNetProfit[]>([]);
   readonly orderProfit = signal<OrderProfitability[]>([]);
   readonly cutoffs = signal<ReportingCutoff[]>([]);
+  readonly accounts = signal<BinanceAccount[]>([]);
+  readonly ownerAccounts = signal<OwnerAccount[]>([]);
   readonly selectedCutoffId = signal<string>('');
   readonly loading = signal(false);
   readonly errorMessage = signal('');
   readonly saving = signal<string | null>(null);
   readonly editingOrder = signal<OrderProfitability | null>(null);
+  readonly editOriginAccount = signal('');
+  readonly editDestinationAccount = signal('');
+  readonly editOriginOwnerAccountId = signal('');
   readonly editAmountReceived = signal(0);
   readonly editAmountToDeliver = signal(0);
   readonly editBotQuoteValue = signal(0);
   readonly editReason = signal('');
+  readonly cancellingOrder = signal<OrderProfitability | null>(null);
+  readonly cancelReason = signal('');
+
+  readonly visibleOriginAccounts = computed(() =>
+    this.accounts().filter((a) => a.is_active && a.can_receive !== false)
+  );
+
+  readonly visibleDestinationAccounts = computed(() =>
+    this.accounts().filter((a) => a.is_active && a.can_send !== false)
+  );
+
+  readonly compatibleOwnerAccounts = computed(() => {
+    const origin = this.editOriginAccount();
+    return this.ownerAccounts().filter(
+      (oa) => oa.is_active && (!origin || isOwnerAccountCompatible(oa.account_code, origin))
+    );
+  });
 
   readonly filteredOrderProfit = computed(() => {
     const cutoffId = this.selectedCutoffId();
@@ -391,10 +492,12 @@ export class RentabilidadComponent implements OnInit {
     this.errorMessage.set('');
     this.successMessage.set('');
     try {
-      const [dailyRes, orderRes, cutoffsRes] = await Promise.all([
+      const [dailyRes, orderRes, cutoffsRes, accountsRes, ownerAccountsRes] = await Promise.all([
         this.supabase.getDailyNetProfit(),
         this.supabase.getOrderProfitability(),
         this.supabase.getReportingCutoffs(),
+        this.supabase.getAllBinanceAccounts(),
+        this.supabase.getOwnerAccounts(),
       ]);
 
       const firstError = dailyRes.error ?? orderRes.error ?? cutoffsRes.error;
@@ -406,6 +509,8 @@ export class RentabilidadComponent implements OnInit {
       this.cutoffs.set(cutoffsRes.data ?? []);
       this.dailyProfit.set(dailyRes.data ?? []);
       this.orderProfit.set(orderRes.data ?? []);
+      this.accounts.set(accountsRes.data ?? []);
+      this.ownerAccounts.set(ownerAccountsRes.data ?? []);
     } catch (error: unknown) {
       this.errorMessage.set(
         `Error cargando reportes de rentabilidad: ${error instanceof Error ? error.message : 'Error desconocido'}`
@@ -426,12 +531,67 @@ export class RentabilidadComponent implements OnInit {
       return;
     }
     this.editingOrder.set(order);
+    this.editOriginAccount.set(order.origin_account);
+    this.editDestinationAccount.set(order.destination_account);
+    this.editOriginOwnerAccountId.set(order.origin_owner_account_id ?? '');
     this.editAmountReceived.set(Number(order.amount_received_origin));
     this.editAmountToDeliver.set(Number(order.amount_to_deliver_dest));
     this.editBotQuoteValue.set(Number(order.bot_quote_value));
     this.editReason.set('');
     this.errorMessage.set('');
     this.successMessage.set('');
+  }
+
+  onEditOriginAccountChange(originCode: string): void {
+    this.editOriginAccount.set(originCode);
+    const currentOwnerId = this.editOriginOwnerAccountId();
+    if (
+      currentOwnerId &&
+      !this.compatibleOwnerAccounts().some((oa) => oa.id === currentOwnerId)
+    ) {
+      this.editOriginOwnerAccountId.set('');
+    }
+  }
+
+  openCancelModal(order: OrderProfitability): void {
+    if (!this.canEdit()) {
+      return;
+    }
+    this.cancellingOrder.set(order);
+    this.cancelReason.set('');
+    this.errorMessage.set('');
+    this.successMessage.set('');
+  }
+
+  closeCancelModal(): void {
+    this.cancellingOrder.set(null);
+  }
+
+  async confirmCancelOrder(): Promise<void> {
+    const order = this.cancellingOrder();
+    if (!order || !this.canEdit()) {
+      return;
+    }
+    const reason = this.cancelReason().trim();
+    if (!reason) {
+      this.errorMessage.set('El motivo de anulación es obligatorio.');
+      return;
+    }
+    this.saving.set(order.order_id);
+    this.errorMessage.set('');
+    try {
+      const { error } = await this.supabase.cancelRemittanceOrder(order.order_id, reason);
+      if (error) throw error;
+      this.cancellingOrder.set(null);
+      await this.loadProfitability();
+      this.successMessage.set('Orden anulada y auditada correctamente.');
+    } catch (error: unknown) {
+      this.errorMessage.set(
+        `Error anulando la orden: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.saving.set(null);
+    }
   }
 
   closeOrderEditor(): void {
@@ -463,6 +623,10 @@ export class RentabilidadComponent implements OnInit {
       this.errorMessage.set('El valor no puede ser negativo y la tasa debe ser mayor que cero.');
       return;
     }
+    if (this.editOriginAccount() === this.editDestinationAccount()) {
+      this.errorMessage.set('La moneda origen y la moneda destino deben ser distintas.');
+      return;
+    }
     if (!reason) {
       this.errorMessage.set('El motivo de corrección es obligatorio.');
       return;
@@ -473,12 +637,15 @@ export class RentabilidadComponent implements OnInit {
     try {
       const { data, error } = await this.supabase.updateRemittanceOrder({
         p_order_id: order.order_id,
+        p_origin_owner_account_id: this.editOriginOwnerAccountId() || null,
         p_amount_received_origin: amountReceived,
         p_amount_to_deliver_dest: amountToDeliver,
         p_bot_quote_value: quoteValue,
         p_voucher_date: order.voucher_date ?? null,
         p_processed_date: order.processed_date ?? null,
         p_reason: reason,
+        p_origin_account: this.editOriginAccount(),
+        p_destination_account: this.editDestinationAccount(),
       });
       if (error) throw error;
       if (!data) throw new Error('No se confirmó la actualización de la orden.');

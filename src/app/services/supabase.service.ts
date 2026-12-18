@@ -741,6 +741,20 @@ export class SupabaseService {
       p_processed_date: dto.p_processed_date ?? null,
       p_notes: dto.p_notes ?? null,
       p_reason: dto.p_reason,
+      p_origin_account: dto.p_origin_account ?? null,
+      p_destination_account: dto.p_destination_account ?? null,
+    });
+
+    return { data: (data as RemittanceOrder | null) ?? null, error };
+  }
+
+  async cancelRemittanceOrder(
+    orderId: string,
+    reason: string
+  ): Promise<QueryResult<RemittanceOrder>> {
+    const { data, error } = await this.supabase.rpc('cancel_remittance_order', {
+      p_order_id: orderId,
+      p_reason: reason,
     });
 
     return { data: (data as RemittanceOrder | null) ?? null, error };

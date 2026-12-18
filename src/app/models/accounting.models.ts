@@ -506,6 +506,8 @@ export interface UpdateRemittanceOrderDto {
   p_processed_date?: string | null;
   p_notes?: string | null;
   p_reason: string;
+  p_origin_account?: string | null;
+  p_destination_account?: string | null;
 }
 
 export function getDefaultRouteForRole(role: UserRole): string {
