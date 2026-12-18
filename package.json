@@ -1,6 +1,9 @@
 {
   "name": "tasas-cambios-dorado",
   "version": "0.1.0",
+  "engines": {
+    "node": ">=26.15.1"
+  },
   "scripts": {
     "ng": "ng",
     "start": "ng serve",

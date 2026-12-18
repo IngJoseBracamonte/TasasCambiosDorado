@@ -12,6 +12,12 @@ Este archivo gobierna la coordinación de agentes en **TasasCambiosDorado** (Ang
 
 ---
 
+## 0. Estándar de Runtime (Node.js)
+
+- **Versión objetivo:** **Node.js `26.15.1` (LTS)** en desarrollo local, `package.json` (`engines.node`) y CI/CD (`.github/workflows/deploy-cloudflare-pages.yml`), siempre que sea soportada por Cloudflare Pages y el runner de despliegue.
+
+---
+
 ## 1. Flujo Maestro de Orquestación
 
 ```mermaid
