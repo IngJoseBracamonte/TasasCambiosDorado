@@ -64,32 +64,6 @@ export interface RemittanceFormSubmission {
         />
       </div>
 
-      <div>
-        <label for="remit-process-date" class="block text-sm font-medium text-slate-700 mb-1">
-          Fecha de Proceso
-        </label>
-        <input
-          id="remit-process-date"
-          type="date"
-          [value]="todayProcessDate"
-          readonly
-          class="w-full rounded-lg border border-slate-200 bg-slate-100 text-slate-600 px-3 py-2 text-sm cursor-not-allowed"
-        />
-      </div>
-
-      <div>
-        <label for="remit-cutoff" class="block text-sm font-medium text-slate-700 mb-1">Corte</label>
-        <input
-          id="remit-cutoff"
-          type="date"
-          [ngModel]="cutoffPeriod()"
-          (ngModelChange)="cutoffPeriod.set($event)"
-          name="cutoffPeriod"
-          required
-          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-      </div>
-
       @if (allowInverse()) {
         <div>
           <label for="remit-calculation-mode" class="block text-sm font-medium text-slate-700 mb-1">
@@ -126,26 +100,6 @@ export interface RemittanceFormSubmission {
           </select>
         </div>
       }
-
-      <div>
-        <label for="remit-owner-account" class="block text-sm font-medium text-slate-700 mb-1">
-          Cuenta de Entrada (Dueño)
-        </label>
-        <select
-          id="remit-owner-account"
-          [ngModel]="originOwnerAccountId()"
-          (ngModelChange)="onOriginOwnerAccountChange($event)"
-          name="originOwnerAccountId"
-          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-        >
-          <option value="">Sin Dueño (Directo Jefe / Externo)</option>
-          @for (oa of visibleOwnerAccounts(); track oa.id) {
-            <option [value]="oa.id">
-              {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
-            </option>
-          }
-        </select>
-      </div>
 
       <div>
         <label for="remit-origin" class="block text-sm font-medium text-slate-700 mb-1">
@@ -201,6 +155,26 @@ export interface RemittanceFormSubmission {
           required
           class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
         />
+      </div>
+
+      <div>
+        <label for="remit-owner-account" class="block text-sm font-medium text-slate-700 mb-1">
+          Cuenta de Entrada (Dueño)
+        </label>
+        <select
+          id="remit-owner-account"
+          [ngModel]="originOwnerAccountId()"
+          (ngModelChange)="onOriginOwnerAccountChange($event)"
+          name="originOwnerAccountId"
+          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+        >
+          <option value="">Sin Dueño (Directo Jefe / Externo)</option>
+          @for (oa of visibleOwnerAccounts(); track oa.id) {
+            <option [value]="oa.id">
+              {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+            </option>
+          }
+        </select>
       </div>
 
       <div>
