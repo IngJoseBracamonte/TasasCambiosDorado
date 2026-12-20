@@ -735,3 +735,78 @@ export function formatShortDateTime(iso?: string | null): string {
   const minutes = String(date.getMinutes()).padStart(2, '0');
   return `${day}/${month} ${hours}:${minutes}`;
 }
+
+export interface RemittanceOrderSplit {
+  id: string;
+  order_id: string;
+  destination_account: string;
+  amount_to_deliver: number;
+  override_dest_usdt_rate: number | null;
+  status: OrderStatus;
+  notes: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface CreateSplitOrderLegInput {
+  destination_account: string;
+  amount_to_deliver: number;
+  override_dest_usdt_rate?: number | null;
+  notes?: string | null;
+}
+
+export interface CreateSplitRemittanceOrderDto {
+  p_operation_date: string;
+  p_cutoff_period: string;
+  p_voucher_date: string;
+  p_origin_account: string;
+  p_origin_owner_account_id?: string | null;
+  p_bot_quote_mode: BotQuoteMode;
+  p_bot_quote_value: number;
+  p_amount_received_origin: number;
+  p_splits: CreateSplitOrderLegInput[];
+  p_notes?: string | null;
+}
+
+export interface UpdateCashLedgerEntryFullDto {
+  p_entry_id: string;
+  p_amount: number;
+  p_account_code?: string | null;
+  p_entry_type?: CashEntryType | null;
+  p_owner_account_id?: string | null;
+  p_clear_owner_account?: boolean;
+  p_voucher_date?: string | null;
+  p_processed_date?: string | null;
+  p_category?: CashCategory | null;
+  p_usdt_pair_amount?: number | null;
+  p_notes?: string | null;
+  p_reason?: string | null;
+}
+
+export interface UpdateRemittanceOrderFullDto {
+  p_order_id: string;
+  p_origin_account?: string | null;
+  p_destination_account?: string | null;
+  p_origin_owner_account_id?: string | null;
+  p_clear_owner_account?: boolean;
+  p_amount_received_origin?: number | null;
+  p_amount_to_deliver_dest?: number | null;
+  p_bot_quote_value?: number | null;
+  p_status?: OrderStatus | null;
+  p_voucher_date?: string | null;
+  p_processed_date?: string | null;
+  p_override_origin_usdt_rate?: number | null;
+  p_override_dest_usdt_rate?: number | null;
+  p_override_gross_profit_usdt?: number | null;
+  p_clear_overrides?: boolean;
+  p_notes?: string | null;
+  p_reason?: string | null;
+}
+
+export interface RecalculateOrderRatesDto {
+  p_order_id?: string | null;
+  p_processed_date?: string | null;
+  p_cutoff_id?: string | null;
+  p_clear_overrides?: boolean;
+  p_reason?: string | null;
+}

@@ -48,6 +48,17 @@ import { SupabaseService } from '../../services/supabase.service';
           >
             {{ loading() ? 'Calculando...' : 'Actualizar Reporte' }}
           </button>
+
+          @if (canEdit()) {
+            <button
+              type="button"
+              (click)="recalculateRatesPrompt()"
+              [disabled]="loading()"
+              class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium transition disabled:opacity-50"
+            >
+              Recalcular Tasas
+            </button>
+          }
         </div>
       </div>
 
@@ -341,6 +352,26 @@ import { SupabaseService } from '../../services/supabase.service';
                 [ngModel]="editBotQuoteValue()" (ngModelChange)="editBotQuoteValue.set(+$event)"
                 name="editBotQuoteValue" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200">
+              <div>
+                <label for="edit-ov-orig" class="mb-1 block text-[11px] font-medium text-indigo-800">Tasa Base Origen (Opcional)</label>
+                <input id="edit-ov-orig" type="number" step="0.0001" placeholder="Auto"
+                  [ngModel]="editOverrideOriginRate()" (ngModelChange)="editOverrideOriginRate.set($event)"
+                  name="editOverrideOriginRate" class="w-full rounded-lg border border-indigo-200 px-2.5 py-1.5 text-xs" />
+              </div>
+              <div>
+                <label for="edit-ov-dest" class="mb-1 block text-[11px] font-medium text-indigo-800">Tasa Base Destino (Opcional)</label>
+                <input id="edit-ov-dest" type="number" step="0.0001" placeholder="Auto"
+                  [ngModel]="editOverrideDestRate()" (ngModelChange)="editOverrideDestRate.set($event)"
+                  name="editOverrideDestRate" class="w-full rounded-lg border border-indigo-200 px-2.5 py-1.5 text-xs" />
+              </div>
+              <div>
+                <label for="edit-ov-profit" class="mb-1 block text-[11px] font-medium text-indigo-800">Ganancia Bruta USDT (Opcional)</label>
+                <input id="edit-ov-profit" type="number" step="0.0001" placeholder="Auto"
+                  [ngModel]="editOverrideGrossProfit()" (ngModelChange)="editOverrideGrossProfit.set($event)"
+                  name="editOverrideGrossProfit" class="w-full rounded-lg border border-indigo-200 px-2.5 py-1.5 text-xs" />
+              </div>
+            </div>
             <div>
               <label for="edit-profit-reason" class="mb-1 block text-xs font-medium text-slate-700">Motivo de corrección (obligatorio)</label>
               <textarea id="edit-profit-reason" required maxlength="500" rows="3"
@@ -417,6 +448,9 @@ export class RentabilidadComponent implements OnInit {
   readonly accounts = signal<BinanceAccount[]>([]);
   readonly ownerAccounts = signal<OwnerAccount[]>([]);
   readonly selectedCutoffId = signal<string>('');
+  readonly editOverrideOriginRate = signal<string>('');
+  readonly editOverrideDestRate = signal<string>('');
+  readonly editOverrideGrossProfit = signal<string>('');
   readonly loading = signal(false);
   readonly errorMessage = signal('');
   readonly saving = signal<string | null>(null);
@@ -635,14 +669,22 @@ export class RentabilidadComponent implements OnInit {
     this.saving.set(order.order_id);
     this.errorMessage.set('');
     try {
-      const { data, error } = await this.supabase.updateRemittanceOrder({
+      const ovOrig = String(this.editOverrideOriginRate() ?? '').trim();
+      const ovDest = String(this.editOverrideDestRate() ?? '').trim();
+      const ovProfit = String(this.editOverrideGrossProfit() ?? '').trim();
+      const ownerId = this.editOriginOwnerAccountId();
+      const { data, error } = await this.supabase.updateRemittanceOrderFull({
         p_order_id: order.order_id,
-        p_origin_owner_account_id: this.editOriginOwnerAccountId() || null,
+        p_origin_owner_account_id: ownerId || null,
+        p_clear_owner_account: !ownerId,
         p_amount_received_origin: amountReceived,
         p_amount_to_deliver_dest: amountToDeliver,
         p_bot_quote_value: quoteValue,
         p_voucher_date: order.voucher_date ?? null,
         p_processed_date: order.processed_date ?? null,
+        p_override_origin_usdt_rate: ovOrig ? Number(ovOrig) : null,
+        p_override_dest_usdt_rate: ovDest ? Number(ovDest) : null,
+        p_override_gross_profit_usdt: ovProfit ? Number(ovProfit) : null,
         p_reason: reason,
         p_origin_account: this.editOriginAccount(),
         p_destination_account: this.editDestinationAccount(),
@@ -660,5 +702,41 @@ export class RentabilidadComponent implements OnInit {
     } finally {
       this.saving.set(null);
     }
+  }
+
+  async recalculateRatesPrompt(): Promise<void> {
+    const cutoffId = this.selectedCutoffId() || null;
+    let processedDate: string | null = null;
+    if (!cutoffId) {
+      const input = window.prompt(
+        'Ingresa la fecha de proceso (AAAA-MM-DD) a recalcular con las tasas vigentes (ej. 2026-12-20):',
+        new Date().toISOString().slice(0, 10)
+      );
+      if (!input || !input.trim()) {
+        return;
+      }
+      processedDate = input.trim();
+    } else if (!window.confirm('¿Recalcular todas las órdenes del corte seleccionado con las tasas vigentes?')) {
+      return;
+    }
+
+    this.loading.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+
+    const { data, error } = await this.supabase.recalculateOrderRates({
+      p_cutoff_id: cutoffId,
+      p_processed_date: processedDate,
+      p_clear_overrides: true,
+      p_reason: cutoffId ? 'Recálculo masivo por corte' : `Recálculo masivo fecha ${processedDate}`,
+    });
+
+    this.loading.set(false);
+    if (error) {
+      this.errorMessage.set(`Error al recalcular tasas: ${error.message}`);
+      return;
+    }
+    this.successMessage.set(`Tasas recalculadas correctamente (${data ?? 0} órdenes actualizadas).`);
+    await this.loadProfitability();
   }
 }

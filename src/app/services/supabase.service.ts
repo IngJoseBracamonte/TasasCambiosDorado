@@ -825,4 +825,138 @@ export class SupabaseService {
 
     return { data: (data as string | null) ?? null, error };
   }
+
+  async getOrderSplits(orderIds?: string[]): Promise<QueryResult<any[]>> {
+    let query = this.supabase
+      .from('remittance_order_splits')
+      .select('id, order_id, destination_account, amount_to_deliver, override_dest_usdt_rate, status, notes, created_by, created_at')
+      .order('created_at', { ascending: true });
+
+    if (orderIds && orderIds.length > 0) {
+      query = query.in('order_id', orderIds);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as any[] | null) ?? null, error };
+  }
+
+  async createSplitRemittanceOrder(dto: {
+    p_operation_date: string;
+    p_cutoff_period: string;
+    p_voucher_date: string;
+    p_origin_account: string;
+    p_origin_owner_account_id?: string | null;
+    p_bot_quote_mode: string;
+    p_bot_quote_value: number;
+    p_amount_received_origin: number;
+    p_splits: Array<{ destination_account: string; amount_to_deliver: number; override_dest_usdt_rate?: number | null; notes?: string | null }>;
+    p_notes?: string | null;
+  }): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('create_split_remittance_order', {
+      p_operation_date: dto.p_operation_date,
+      p_cutoff_period: dto.p_cutoff_period,
+      p_voucher_date: dto.p_voucher_date,
+      p_origin_account: dto.p_origin_account,
+      p_origin_owner_account_id: dto.p_origin_owner_account_id ?? null,
+      p_bot_quote_mode: dto.p_bot_quote_mode,
+      p_bot_quote_value: dto.p_bot_quote_value,
+      p_amount_received_origin: dto.p_amount_received_origin,
+      p_splits: dto.p_splits,
+      p_notes: dto.p_notes ?? null,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async updateCashLedgerEntryFull(dto: {
+    p_entry_id: string;
+    p_amount: number;
+    p_account_code?: string | null;
+    p_entry_type?: string | null;
+    p_owner_account_id?: string | null;
+    p_clear_owner_account?: boolean;
+    p_voucher_date?: string | null;
+    p_processed_date?: string | null;
+    p_category?: string | null;
+    p_usdt_pair_amount?: number | null;
+    p_notes?: string | null;
+    p_reason?: string | null;
+  }): Promise<QueryResult<CashLedgerEntry>> {
+    const { data, error } = await this.supabase.rpc('update_cash_ledger_entry_full', {
+      p_entry_id: dto.p_entry_id,
+      p_amount: dto.p_amount,
+      p_account_code: dto.p_account_code ?? null,
+      p_entry_type: dto.p_entry_type ?? null,
+      p_owner_account_id: dto.p_owner_account_id ?? null,
+      p_clear_owner_account: dto.p_clear_owner_account ?? false,
+      p_voucher_date: dto.p_voucher_date ?? null,
+      p_processed_date: dto.p_processed_date ?? null,
+      p_category: dto.p_category ?? null,
+      p_usdt_pair_amount: dto.p_usdt_pair_amount ?? null,
+      p_notes: dto.p_notes ?? null,
+      p_reason: dto.p_reason ?? 'Corrección por Control/Admin',
+    });
+
+    return { data: (data as CashLedgerEntry | null) ?? null, error };
+  }
+
+  async updateRemittanceOrderFull(dto: {
+    p_order_id: string;
+    p_origin_account?: string | null;
+    p_destination_account?: string | null;
+    p_origin_owner_account_id?: string | null;
+    p_clear_owner_account?: boolean;
+    p_amount_received_origin?: number | null;
+    p_amount_to_deliver_dest?: number | null;
+    p_bot_quote_value?: number | null;
+    p_status?: string | null;
+    p_voucher_date?: string | null;
+    p_processed_date?: string | null;
+    p_override_origin_usdt_rate?: number | null;
+    p_override_dest_usdt_rate?: number | null;
+    p_override_gross_profit_usdt?: number | null;
+    p_clear_overrides?: boolean;
+    p_notes?: string | null;
+    p_reason?: string | null;
+  }): Promise<QueryResult<RemittanceOrder>> {
+    const { data, error } = await this.supabase.rpc('update_remittance_order_full', {
+      p_order_id: dto.p_order_id,
+      p_origin_account: dto.p_origin_account ?? null,
+      p_destination_account: dto.p_destination_account ?? null,
+      p_origin_owner_account_id: dto.p_origin_owner_account_id ?? null,
+      p_clear_owner_account: dto.p_clear_owner_account ?? false,
+      p_amount_received_origin: dto.p_amount_received_origin ?? null,
+      p_amount_to_deliver_dest: dto.p_amount_to_deliver_dest ?? null,
+      p_bot_quote_value: dto.p_bot_quote_value ?? null,
+      p_status: dto.p_status ?? null,
+      p_voucher_date: dto.p_voucher_date ?? null,
+      p_processed_date: dto.p_processed_date ?? null,
+      p_override_origin_usdt_rate: dto.p_override_origin_usdt_rate ?? null,
+      p_override_dest_usdt_rate: dto.p_override_dest_usdt_rate ?? null,
+      p_override_gross_profit_usdt: dto.p_override_gross_profit_usdt ?? null,
+      p_clear_overrides: dto.p_clear_overrides ?? false,
+      p_notes: dto.p_notes ?? null,
+      p_reason: dto.p_reason ?? 'Corrección por Control/Admin',
+    });
+
+    return { data: (data as RemittanceOrder | null) ?? null, error };
+  }
+
+  async recalculateOrderRates(dto: {
+    p_order_id?: string | null;
+    p_processed_date?: string | null;
+    p_cutoff_id?: string | null;
+    p_clear_overrides?: boolean;
+    p_reason?: string | null;
+  }): Promise<QueryResult<number>> {
+    const { data, error } = await this.supabase.rpc('recalculate_order_rates', {
+      p_order_id: dto.p_order_id ?? null,
+      p_processed_date: dto.p_processed_date ?? null,
+      p_cutoff_id: dto.p_cutoff_id ?? null,
+      p_clear_overrides: dto.p_clear_overrides ?? true,
+      p_reason: dto.p_reason ?? 'Recálculo de tasas por Control/Admin',
+    });
+
+    return { data: (data as number | null) ?? null, error };
+  }
 }

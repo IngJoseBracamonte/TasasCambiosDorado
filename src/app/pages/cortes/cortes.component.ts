@@ -200,6 +200,14 @@ import { SupabaseService } from '../../services/supabase.service';
                           Reabrir Corte
                         </button>
                       }
+                      <button
+                        type="button"
+                        (click)="onRecalculateCutoff(cutoff)"
+                        [disabled]="submitting()"
+                        class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50 transition"
+                      >
+                        Recalcular Tasas
+                      </button>
                     </div>
                   </div>
 
@@ -757,6 +765,29 @@ export class CortesComponent implements OnInit {
 
     this.successMessage.set(`Corte "${cutoff.name}" cerrado. Se congelaron los totales.`);
     this.submitting.set(false);
+    await this.loadData();
+  }
+
+  async onRecalculateCutoff(cutoff: Cutoff): Promise<void> {
+    if (!window.confirm(`¿Recalcular todas las tasas y ganancia del corte "${cutoff.name}" con las tasas vigentes?`)) {
+      return;
+    }
+    this.submitting.set(true);
+    this.errorMessage.set(null);
+    this.successMessage.set(null);
+
+    const { data, error } = await this.supabase.recalculateOrderRates({
+      p_cutoff_id: cutoff.id,
+      p_clear_overrides: true,
+      p_reason: `Recálculo de corte "${cutoff.name}"`,
+    });
+
+    this.submitting.set(false);
+    if (error) {
+      this.errorMessage.set(`Error al recalcular corte: ${error.message}`);
+      return;
+    }
+    this.successMessage.set(`Corte "${cutoff.name}" recalculado (${data ?? 0} órdenes actualizadas).`);
     await this.loadData();
   }
 

@@ -2394,15 +2394,17 @@ export class CajaComponent implements OnInit {
     this.editError.set('');
 
     try {
-      const { data, error } = await this.supabase.updateCashLedgerEntry({
+      const ownerId = this.editOwnerAccountId().trim();
+      const { data, error } = await this.supabase.updateCashLedgerEntryFull({
         p_entry_id: entry.id,
         p_amount: amount,
-        p_owner_account_id: this.editOwnerAccountId().trim() || null,
+        p_owner_account_id: ownerId || null,
+        p_clear_owner_account: !ownerId,
         p_voucher_date: this.editVoucherDate().trim() || null,
         p_processed_date: this.editProcessedDate().trim() || null,
         p_category: this.editCategory().trim() || null,
         p_notes: this.editNotes().trim() || null,
-        p_reason: reason,
+        p_reason: reason || 'Corrección por Control/Admin',
       });
 
       if (error) {
