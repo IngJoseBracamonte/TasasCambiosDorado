@@ -863,8 +863,7 @@ export class CierreCajaComponent implements OnInit {
   }
 
   canEditOpeningBalance(): boolean {
-    const role = this.supabase.currentProfile()?.role;
-    return role === 'admin' || role === 'operador_control';
+    return false;
   }
 
   editOpeningBalance(row: OwnerAccountBalance): void {

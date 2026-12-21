@@ -1,5 +1,5 @@
 import { DecimalPipe } from '@angular/common';
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, EventEmitter, input, Output } from '@angular/core';
 import {
   CashLedgerEntry,
   formatShortDateTime,
@@ -53,6 +53,9 @@ import {
                 <th class="px-3 py-2 text-right">Monto</th>
                 <th class="px-3 py-2 text-right">USDT oficial</th>
                 <th class="px-3 py-2">Nota</th>
+                @if (editable()) {
+                  <th class="px-3 py-2 text-right">Acción</th>
+                }
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
@@ -78,6 +81,17 @@ import {
                     }
                   </td>
                   <td class="px-3 py-2 text-slate-500">{{ row.notes || '—' }}</td>
+                  @if (editable()) {
+                    <td class="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        (click)="editRequested.emit(row.id)"
+                        class="rounded-md bg-amber-50 px-2.5 py-1 font-semibold text-amber-800"
+                      >
+                        Editar
+                      </button>
+                    </td>
+                  }
                 </tr>
               }
             </tbody>
@@ -94,6 +108,8 @@ export class OrderFinancialDetailComponent {
   readonly getCategoryLabel = getCashCategoryLabel;
   readonly entries = input.required<CashLedgerEntry[]>();
   readonly ownerAccounts = input.required<OwnerAccount[]>();
+  readonly editable = input(false);
+  @Output() readonly editRequested = new EventEmitter<string>();
   readonly rows = computed(() => buildOrderMovementRows(this.entries(), this.ownerAccounts()));
   readonly summary = computed(() => summarizeOrderMovementRows(this.rows()));
 

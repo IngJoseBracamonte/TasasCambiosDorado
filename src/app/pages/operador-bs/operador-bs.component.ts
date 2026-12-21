@@ -1,7 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
 import {
   BS_OUTFLOW_CATEGORIES,
   BsOutflowCategory,
@@ -19,7 +18,7 @@ import { SupabaseService } from '../../services/supabase.service';
 @Component({
   selector: 'app-operador-bs',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -478,9 +477,6 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-4 py-3 text-right">Monto (VES)</th>
                   <th class="px-4 py-3">Comentario</th>
                   <th class="px-4 py-3">Estado</th>
-                  @if (canOverride()) {
-                    <th class="px-4 py-3 text-right">Acciones</th>
-                  }
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200">
@@ -504,21 +500,6 @@ import { SupabaseService } from '../../services/supabase.service';
                         </span>
                       }
                     </td>
-                    @if (canOverride()) {
-                      <td class="px-4 py-3 text-right">
-                        @if (entry.entry_status === 'ACTIVE') {
-                          <a
-                            [routerLink]="['/caja']"
-                            [queryParams]="{ editEntryId: entry.id }"
-                            class="inline-flex px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium"
-                          >
-                            Corregir
-                          </a>
-                        } @else {
-                          <span class="text-xs text-slate-400">—</span>
-                        }
-                      </td>
-                    }
                   </tr>
                 }
               </tbody>

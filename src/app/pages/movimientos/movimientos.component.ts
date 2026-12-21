@@ -352,15 +352,6 @@ type MovementView = 'movements' | 'summary';
                               Ejecutar
                             </a>
                           }
-                          @if (canCorrect(row)) {
-                            <a
-                              [routerLink]="['/caja']"
-                              [queryParams]="getCorrectionQuery(row)"
-                              class="rounded-md bg-amber-50 px-2 py-1 font-semibold text-amber-800 hover:bg-amber-100"
-                            >
-                              Corregir
-                            </a>
-                          }
                         </div>
                       </td>
                     </tr>
@@ -759,26 +750,6 @@ export class MovimientosComponent implements OnInit {
       default:
         return status || '—';
     }
-  }
-
-  canCorrect(row: FinancialMovementRow): boolean {
-    if (row.source === 'ledger') {
-      return row.status === 'ACTIVE' && Boolean(row.ledgerEntryId);
-    }
-    return true;
-  }
-
-  getCorrectionQuery(row: FinancialMovementRow): Record<string, string> {
-    if (row.source === 'payment' && row.paymentId) {
-      return { tab: 'integral', correctionPaymentId: row.paymentId };
-    }
-    if (row.source === 'disbursement' && row.disbursementId) {
-      return { tab: 'integral', correctionDisbursementId: row.disbursementId };
-    }
-    if (row.source === 'execution' && row.executionId) {
-      return { tab: 'integral', correctionExecutionId: row.executionId };
-    }
-    return { editEntryId: row.ledgerEntryId ?? '' };
   }
 
   getExecutionQuery(row: FinancialMovementRow): Record<string, string> {

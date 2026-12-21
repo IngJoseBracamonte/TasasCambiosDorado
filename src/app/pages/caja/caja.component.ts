@@ -222,18 +222,6 @@ interface NonVesOrderQueueItem {
             }
           </button>
 
-          <button
-            type="button"
-            (click)="activeTab.set('integral')"
-            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
-            [ngClass]="
-              activeTab() === 'integral'
-                ? 'bg-white border-indigo-600 text-indigo-700'
-                : 'border-transparent text-slate-600 hover:text-slate-800'
-            "
-          >
-            🛡️ Corrección Integral
-          </button>
         </div>
 
         <div class="p-6">
@@ -1890,9 +1878,6 @@ interface NonVesOrderQueueItem {
                         <th class="px-4 py-2.5">Categoría</th>
                         <th class="px-4 py-2.5">Nota</th>
                         <th class="px-4 py-2.5">Corte</th>
-                        @if (isAdminOrControl()) {
-                          <th class="px-4 py-2.5 text-right">Acción</th>
-                        }
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
@@ -1938,32 +1923,6 @@ interface NonVesOrderQueueItem {
                           <td class="px-4 py-2.5 text-xs text-slate-500 whitespace-nowrap">
                             {{ row.cutoff_period }}
                           </td>
-                          @if (isAdminOrControl()) {
-                            <td class="px-4 py-2.5 text-right whitespace-nowrap">
-                              <div class="flex items-center justify-end gap-1.5">
-                                @if (row.entry_type !== 'INGRESO' || row.order_id === null) {
-                                  <button
-                                    type="button"
-                                    (click)="openEditModal(row)"
-                                    class="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium transition"
-                                  >
-                                    Editar
-                                  </button>
-                                } @else {
-                                  <span class="text-[11px] text-slate-500">Editar orden vinculada</span>
-                                }
-                                @if (canSoftDeleteIncome(row)) {
-                                  <button
-                                    type="button"
-                                    (click)="confirmDeleteEntry(row)"
-                                    class="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-medium transition"
-                                  >
-                                    Anular ingreso
-                                  </button>
-                                }
-                              </div>
-                            </td>
-                          }
                         </tr>
                       }
                     </tbody>
@@ -2224,7 +2183,7 @@ export class CajaComponent implements OnInit {
   readonly editSaving = signal(false);
   readonly editError = signal('');
 
-  // Nuevas bandejas: Confirmación ✅, Ejecutor Universal, Corrección Integral
+  // Nuevas bandejas: Confirmación ✅ y Ejecutor Universal
   readonly allActivePayments = signal<PaymentBalanceView[]>([]);
   readonly universalQueue = signal<DisbursementQueueItem[]>([]);
   readonly recentExecutions = signal<DisbursementExecution[]>([]);
@@ -2506,20 +2465,12 @@ export class CajaComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     this.selectedOwnerAccountId.set(this.route.snapshot.queryParamMap.get('ownerAccountId'));
-    const editEntryId = this.route.snapshot.queryParamMap.get('editEntryId');
     const requestedTab = this.route.snapshot.queryParamMap.get('tab');
     const universalDisbursementId = this.route.snapshot.queryParamMap.get(
       'universalDisbursementId'
     );
-    const correctionPaymentId = this.route.snapshot.queryParamMap.get('correctionPaymentId');
-    const correctionDisbursementId = this.route.snapshot.queryParamMap.get(
-      'correctionDisbursementId'
-    );
-    const correctionExecutionId = this.route.snapshot.queryParamMap.get(
-      'correctionExecutionId'
-    );
-    if (requestedTab === 'universal' || requestedTab === 'integral') {
-      this.activeTab.set(requestedTab);
+    if (requestedTab === 'universal') {
+      this.activeTab.set('universal');
     }
 
     this.route.queryParamMap
@@ -2533,30 +2484,8 @@ export class CajaComponent implements OnInit {
       });
 
     await this.loadAll();
-    if (editEntryId) {
-      const { data, error } = await this.supabase.getCashLedger({
-        entryId: editEntryId,
-        limit: 1,
-      });
-      if (error) {
-        this.errorMessage.set(`No se pudo cargar el movimiento para editar: ${error.message}`);
-        return;
-      }
-      const entry = data?.[0];
-      if (entry) {
-        this.openEditModal(entry);
-      } else {
-        this.errorMessage.set('El movimiento operativo ya no está disponible para editar.');
-      }
-    }
     if (universalDisbursementId) {
       await this.openPreselectedUniversalDisbursement(universalDisbursementId);
-    } else if (correctionPaymentId) {
-      await this.openPreselectedCorrectionPayment(correctionPaymentId);
-    } else if (correctionDisbursementId) {
-      await this.openPreselectedCorrectionDisbursement(correctionDisbursementId);
-    } else if (correctionExecutionId) {
-      await this.openPreselectedCorrectionExecution(correctionExecutionId);
     }
   }
 

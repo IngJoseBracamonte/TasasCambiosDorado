@@ -1,8 +1,8 @@
 import { DecimalPipe } from '@angular/common';
-import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
 import {
+  BinanceAccount,
   Cutoff,
   CashLedgerEntry,
   formatShortDateTime,
@@ -10,6 +10,8 @@ import {
   getCutoffStatusLabel,
   getOrderStatusLabel,
   getTodayIsoDate,
+  isOwnerAccountCompatible,
+  OrderProfitability,
   OwnerAccount,
   RemittanceOrder,
 } from '../../models/accounting.models';
@@ -19,12 +21,18 @@ import {
 } from '../../models/order-financial-detail.models';
 import { ExcelExportService } from '../../services/excel-export.service';
 import { SupabaseService } from '../../services/supabase.service';
+import { FinancialCorrectionWorkspaceComponent } from '../../shared/financial-correction-workspace.component';
 import { OrderFinancialDetailComponent } from '../../shared/order-financial-detail.component';
 
 @Component({
   selector: 'app-cortes',
   standalone: true,
-  imports: [FormsModule, DecimalPipe, OrderFinancialDetailComponent],
+  imports: [
+    FormsModule,
+    DecimalPipe,
+    FinancialCorrectionWorkspaceComponent,
+    OrderFinancialDetailComponent,
+  ],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -208,14 +216,6 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
                           Reabrir Corte
                         </button>
                       }
-                      <button
-                        type="button"
-                        (click)="onRecalculateCutoff(cutoff)"
-                        [disabled]="submitting()"
-                        class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50 transition"
-                      >
-                        Recalcular Tasas
-                      </button>
                     </div>
                   </div>
 
@@ -417,6 +417,16 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
             >
               Exportar detalle a Excel
             </button>
+            @if (orderReportCutoffId() !== 'ALL' && orderReportCutoffId() !== 'UNASSIGNED') {
+              <button
+                type="button"
+                (click)="recalculateFilteredCutoff()"
+                [disabled]="submitting() || orderReportLoading() || reportOrders().length === 0"
+                class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-sm font-semibold text-white disabled:opacity-50"
+              >
+                {{ submitting() ? 'Recalculando...' : 'Recalcular corte filtrado' }}
+              </button>
+            }
           </div>
         </div>
 
@@ -438,11 +448,14 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
                   <th class="px-4 py-3">Fecha</th>
                   <th class="px-4 py-3">Ruta</th>
                   <th class="px-4 py-3 text-right">Ingreso</th>
+                  <th class="px-4 py-3">Cuenta de ingreso</th>
                   <th class="px-4 py-3 text-right">A entregar</th>
                   <th class="px-4 py-3 text-right">Ingreso USDT</th>
                   <th class="px-4 py-3 text-right">Envíos</th>
                   <th class="px-4 py-3 text-right">Gastos USDT</th>
+                  <th class="px-4 py-3 text-right">Utilidad neta USDT</th>
                   <th class="px-4 py-3 text-right">Detalle</th>
+                  <th class="px-4 py-3 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
@@ -455,6 +468,9 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
                     <td class="px-4 py-3 whitespace-nowrap text-right">
                       {{ order.amount_received_origin | number: '1.2-8' }} {{ order.origin_account }}
                     </td>
+                    <td class="px-4 py-3 whitespace-nowrap">
+                      {{ orderIncomeAccountLabel(order) }}
+                    </td>
                     <td class="px-4 py-3 whitespace-nowrap text-right">
                       {{ order.amount_to_deliver_dest | number: '1.2-8' }} {{ order.destination_account }}
                     </td>
@@ -466,24 +482,50 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
                       <td class="px-4 py-3 whitespace-nowrap text-right font-mono">
                         {{ summary.feeUsdt | number: '1.2-8' }}
                       </td>
+                      <td class="px-4 py-3 whitespace-nowrap text-right font-mono font-semibold text-amber-800">
+                        {{ orderNetProfit(order.id) === null ? '—' : (orderNetProfit(order.id) | number: '1.2-8') }}
+                      </td>
+                    } @else {
+                    <td class="px-4 py-3 text-right">—</td>
+                    <td class="px-4 py-3 text-right">—</td>
+                    <td class="px-4 py-3 text-right">—</td>
+                    <td class="px-4 py-3 text-right">—</td>
                     }
                     <td class="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        (click)="toggleReportOrderDetail(order.id)"
-                        [attr.aria-expanded]="isReportOrderDetailExpanded(order.id)"
-                        class="px-2.5 py-1 rounded-md border border-slate-300 text-xs text-slate-700 hover:bg-slate-50"
-                      >
-                        {{ isReportOrderDetailExpanded(order.id) ? 'Ocultar' : 'Ver detalle' }}
+                    <button type="button" (click)="toggleReportOrderDetail(order.id)"
+                      [attr.aria-expanded]="isReportOrderDetailExpanded(order.id)"
+                      class="px-2.5 py-1 rounded-md border border-slate-300 text-xs text-slate-700 hover:bg-slate-50">
+                      {{ isReportOrderDetailExpanded(order.id) ? 'Ocultar' : 'Ver detalle' }}
+                    </button>
+                    </td>
+                    <td class="px-4 py-3 text-right whitespace-nowrap">
+                    <div class="flex justify-end gap-1">
+                      <button type="button" (click)="openOrderEditor(order)"
+                        [disabled]="submitting() || correctionWorkspace()?.loading()"
+                        class="rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 disabled:opacity-50">
+                        Editar
                       </button>
+                      <button type="button" (click)="recalculateOrder(order)"
+                        [disabled]="submitting() || correctionWorkspace()?.loading()"
+                        class="rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-800 disabled:opacity-50">
+                        Recalcular
+                      </button>
+                      <button type="button" (click)="openCancelOrder(order)"
+                        [disabled]="submitting() || correctionWorkspace()?.loading() || order.status === 'CANCELLED'"
+                        class="rounded-md bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 disabled:opacity-50">
+                        Anular
+                      </button>
+                    </div>
                     </td>
                   </tr>
                   @if (isReportOrderDetailExpanded(order.id)) {
                     <tr class="bg-slate-50">
-                      <td colspan="8" class="px-4 py-3">
+                      <td colspan="11" class="px-4 py-3">
                         <app-order-financial-detail
                           [entries]="reportOrderEntries(order.id)"
                           [ownerAccounts]="reportOwnerAccounts()"
+                          [editable]="true"
+                          (editRequested)="editOrderLedgerEntry($event)"
                         />
                       </td>
                     </tr>
@@ -494,6 +536,10 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
           </div>
         }
       </section>
+
+      <app-financial-correction-workspace
+        (changed)="refreshAfterFinancialCorrection()"
+      />
 
       <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div class="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
@@ -610,23 +656,152 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
           </div>
         }
       </section>
+
+      @if (editingOrder(); as order) {
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            (ngSubmit)="saveOrderEdits()"
+            class="max-h-[90vh] w-full max-w-xl space-y-4 overflow-y-auto rounded-xl bg-white p-6 shadow-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cutoff-order-edit-title"
+          >
+            <div>
+              <h2 id="cutoff-order-edit-title" class="text-lg font-bold text-slate-800">Editar orden</h2>
+              <p class="text-sm text-slate-500">{{ order.id }} · {{ order.operation_date }}</p>
+            </div>
+            @if (isOrderInClosedCutoff(order)) {
+              <p class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                El corte está cerrado. La corrección quedará auditada y no modificará el snapshot original.
+              </p>
+            }
+            @if (orderReportError()) {
+              <p class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ orderReportError() }}</p>
+            }
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label class="text-xs font-medium text-slate-700">
+                Moneda origen
+                <select [ngModel]="editOriginAccount()" (ngModelChange)="onEditOriginAccountChange($event)"
+                  name="editOriginAccount" required class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                  @for (account of visibleOriginAccounts(); track account.code) {
+                    <option [value]="account.code">{{ account.code }} — {{ account.name }}</option>
+                  }
+                </select>
+              </label>
+              <label class="text-xs font-medium text-slate-700">
+                Moneda destino
+                <select [ngModel]="editDestinationAccount()" (ngModelChange)="editDestinationAccount.set($event)"
+                  name="editDestinationAccount" required class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                  @for (account of visibleDestinationAccounts(); track account.code) {
+                    <option [value]="account.code">{{ account.code }} — {{ account.name }}</option>
+                  }
+                </select>
+              </label>
+            </div>
+            <label class="block text-xs font-medium text-slate-700">
+              Cuenta receptora
+              <select [ngModel]="editOriginOwnerAccountId()" (ngModelChange)="editOriginOwnerAccountId.set($event)"
+                name="editOriginOwnerAccountId" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="">Sin cuenta asignada</option>
+                @for (account of compatibleOwnerAccounts(); track account.id) {
+                  <option [value]="account.id">{{ account.owner_name }} — {{ account.account_name }} ({{ account.account_code }})</option>
+                }
+              </select>
+            </label>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label class="text-xs font-medium text-slate-700">
+                Monto recibido
+                <input type="number" min="0.0001" step="0.0001" required
+                  [ngModel]="editAmountReceived()" (ngModelChange)="editAmountReceived.set(+$event)"
+                  name="editAmountReceived" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+              <label class="text-xs font-medium text-slate-700">
+                Monto a entregar
+                <input type="number" min="0.0001" step="0.0001" required
+                  [ngModel]="editAmountToDeliver()" (ngModelChange)="editAmountToDeliver.set(+$event)"
+                  name="editAmountToDeliver" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+            </div>
+            <label class="block text-xs font-medium text-slate-700">
+              {{ order.bot_quote_mode === 'RATE' ? 'Tasa de la orden' : 'Valor de tarifa / porcentaje' }}
+              <input type="number" [min]="order.bot_quote_mode === 'RATE' ? 0.0001 : 0" step="0.0001" required
+                [ngModel]="editBotQuoteValue()" (ngModelChange)="editBotQuoteValue.set(+$event)"
+                name="editBotQuoteValue" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </label>
+            <label class="block text-xs font-medium text-slate-700">
+              Motivo obligatorio
+              <textarea required rows="2" [ngModel]="editReason()" (ngModelChange)="editReason.set($event)"
+                name="editReason" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
+            </label>
+            <div class="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button type="button" (click)="closeOrderEditor()" [disabled]="submitting()"
+                class="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700">Cancelar</button>
+              <button type="submit" [disabled]="submitting()"
+                class="rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {{ submitting() ? 'Guardando...' : 'Guardar corrección' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      }
+
+      @if (cancelingOrder(); as order) {
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form (ngSubmit)="confirmCancelOrder()" class="w-full max-w-md space-y-4 rounded-xl bg-white p-6 shadow-xl"
+            role="dialog" aria-modal="true" aria-labelledby="cutoff-order-cancel-title">
+            <div>
+              <h2 id="cutoff-order-cancel-title" class="font-bold text-rose-700">Anular orden</h2>
+              <p class="text-xs text-slate-500">{{ order.origin_account }} → {{ order.destination_account }} · {{ order.id }}</p>
+            </div>
+            @if (orderReportError()) {
+              <p class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ orderReportError() }}</p>
+            }
+            <label class="block text-xs font-medium text-slate-700">
+              Motivo obligatorio
+              <textarea required rows="3" [ngModel]="cancelReason()" (ngModelChange)="cancelReason.set($event)"
+                name="cancelReason" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
+            </label>
+            <div class="flex justify-end gap-2">
+              <button type="button" (click)="cancelingOrder.set(null)" [disabled]="submitting()"
+                class="rounded-lg border border-slate-300 px-4 py-2 text-sm">Volver</button>
+              <button type="submit" [disabled]="submitting() || !cancelReason().trim()"
+                class="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                {{ submitting() ? 'Anulando...' : 'Confirmar anulación' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      }
     </div>
   `,
 })
 export class CortesComponent implements OnInit {
   private supabase = inject(SupabaseService);
   private excelExport = inject(ExcelExportService);
-  private router = inject(Router);
+  readonly correctionWorkspace = viewChild(FinancialCorrectionWorkspaceComponent);
 
   readonly cutoffs = signal<Cutoff[]>([]);
   readonly pendingOrders = signal<RemittanceOrder[]>([]);
   readonly reportOrders = signal<RemittanceOrder[]>([]);
+  readonly reportOrderProfitability = signal<OrderProfitability[]>([]);
+  readonly currencyAccounts = signal<BinanceAccount[]>([]);
   readonly reportLedgerEntries = signal<CashLedgerEntry[]>([]);
   readonly reportOwnerAccounts = signal<OwnerAccount[]>([]);
   readonly orderReportCutoffId = signal('ALL');
   readonly expandedReportOrderIds = signal<Set<string>>(new Set());
   readonly orderReportLoading = signal(false);
   readonly orderReportError = signal<string | null>(null);
+  readonly editingOrder = signal<RemittanceOrder | null>(null);
+  readonly editOriginAccount = signal('');
+  readonly editDestinationAccount = signal('');
+  readonly initialOriginOwnerAccountId = signal('');
+  readonly editOriginOwnerAccountId = signal('');
+  readonly editAmountReceived = signal(0);
+  readonly editAmountToDeliver = signal(0);
+  readonly editBotQuoteValue = signal(0);
+  readonly editReason = signal('');
+  readonly cancelingOrder = signal<RemittanceOrder | null>(null);
+  readonly cancelReason = signal('');
   readonly unassignedOperatingExpenses = signal<CashLedgerEntry[]>([]);
   readonly selectedOrderIds = signal<Set<string>>(new Set());
   readonly selectedOperatingExpenseIds = signal<Set<string>>(new Set());
@@ -645,6 +820,22 @@ export class CortesComponent implements OnInit {
   readonly submitting = signal<boolean>(false);
   readonly errorMessage = signal<string | null>(null);
   readonly successMessage = signal<string | null>(null);
+
+  readonly visibleOriginAccounts = computed(() =>
+    this.currencyAccounts().filter((account) => account.is_active && account.can_receive !== false)
+  );
+  readonly visibleDestinationAccounts = computed(() =>
+    this.currencyAccounts().filter((account) => account.is_active && account.can_send !== false)
+  );
+  readonly compatibleOwnerAccounts = computed(() => {
+    const origin = this.editOriginAccount();
+    return this.reportOwnerAccounts().filter(
+      (account) => account.is_active && (!origin || isOwnerAccountCompatible(account.account_code, origin))
+    );
+  });
+  readonly reportProfitabilityById = computed(
+    () => new Map(this.reportOrderProfitability().map((order) => [order.order_id, order]))
+  );
 
   readonly assignableCutoffs = computed(() =>
     this.cutoffs().filter((c) => c.status === 'ABIERTO' || c.status === 'REABIERTO')
@@ -720,6 +911,10 @@ export class CortesComponent implements OnInit {
         this.supabase.getCashLedgerForOrders(orders.map((order) => order.id)),
         this.supabase.getOwnerAccounts(),
       ]);
+      const [profitabilityRes, currencyAccountsRes] = await Promise.all([
+        this.supabase.getOrderProfitability(),
+        this.supabase.getAllBinanceAccounts(),
+      ]);
       if (ledgerRes.error) {
         this.orderReportError.set(`No se pudieron cargar los movimientos: ${ledgerRes.error.message}`);
         return;
@@ -728,10 +923,20 @@ export class CortesComponent implements OnInit {
         this.orderReportError.set(`No se pudieron cargar las cuentas receptoras: ${ownerAccountsRes.error.message}`);
         return;
       }
+      if (profitabilityRes.error) {
+        this.orderReportError.set(`No se pudo cargar la utilidad oficial: ${profitabilityRes.error.message}`);
+        return;
+      }
+      if (currencyAccountsRes.error) {
+        this.orderReportError.set(`No se pudieron cargar las monedas: ${currencyAccountsRes.error.message}`);
+        return;
+      }
 
       this.reportOrders.set(orders);
       this.reportLedgerEntries.set(ledgerRes.data ?? []);
       this.reportOwnerAccounts.set(ownerAccountsRes.data ?? []);
+      this.reportOrderProfitability.set(profitabilityRes.data ?? []);
+      this.currencyAccounts.set(currencyAccountsRes.data ?? []);
       this.expandedReportOrderIds.set(new Set());
     } catch (error: unknown) {
       this.orderReportError.set(
@@ -751,6 +956,20 @@ export class CortesComponent implements OnInit {
     return this.reportOrderEntriesById().get(orderId) ?? [];
   }
 
+  orderIncomeAccountLabel(order: RemittanceOrder): string {
+    const ownerId = order.origin_owner_account_id;
+    if (!ownerId) return 'Sin cuenta asignada';
+    const account = this.reportOwnerAccounts().find((item) => item.id === ownerId);
+    return account
+      ? `${account.owner_name} — ${account.account_name}`
+      : 'Cuenta no disponible';
+  }
+
+  orderNetProfit(orderId: string): number | null {
+    const profitability = this.reportProfitabilityById().get(orderId);
+    return profitability ? Number(profitability.net_order_profit_usdt) : null;
+  }
+
   isReportOrderDetailExpanded(orderId: string): boolean {
     return this.expandedReportOrderIds().has(orderId);
   }
@@ -763,6 +982,220 @@ export class CortesComponent implements OnInit {
       expanded.add(orderId);
     }
     this.expandedReportOrderIds.set(expanded);
+  }
+
+  openOrderEditor(order: RemittanceOrder): void {
+    this.editingOrder.set(order);
+    this.editOriginAccount.set(order.origin_account);
+    this.editDestinationAccount.set(order.destination_account);
+    this.initialOriginOwnerAccountId.set(order.origin_owner_account_id ?? '');
+    this.editOriginOwnerAccountId.set(order.origin_owner_account_id ?? '');
+    this.editAmountReceived.set(Number(order.amount_received_origin));
+    this.editAmountToDeliver.set(Number(order.amount_to_deliver_dest));
+    this.editBotQuoteValue.set(Number(order.bot_quote_value));
+    this.editReason.set('');
+    this.orderReportError.set(null);
+  }
+
+  closeOrderEditor(): void {
+    this.editingOrder.set(null);
+  }
+
+  onEditOriginAccountChange(originAccount: string): void {
+    this.editOriginAccount.set(originAccount);
+    const ownerId = this.editOriginOwnerAccountId();
+    if (
+      ownerId &&
+      !this.compatibleOwnerAccounts().some((account) => account.id === ownerId)
+    ) {
+      this.editOriginOwnerAccountId.set('');
+    }
+  }
+
+  isOrderInClosedCutoff(order: RemittanceOrder): boolean {
+    return this.cutoffs().some(
+      (cutoff) => cutoff.id === order.cutoff_id && cutoff.status === 'CERRADO'
+    );
+  }
+
+  async saveOrderEdits(): Promise<void> {
+    const order = this.editingOrder();
+    if (!order) return;
+    const amountReceived = Number(this.editAmountReceived());
+    const amountToDeliver = Number(this.editAmountToDeliver());
+    const quoteValue = Number(this.editBotQuoteValue());
+    const reason = this.editReason().trim();
+
+    if (
+      !Number.isFinite(amountReceived) ||
+      amountReceived <= 0 ||
+      !Number.isFinite(amountToDeliver) ||
+      amountToDeliver <= 0
+    ) {
+      this.orderReportError.set('Los montos deben ser números mayores que cero.');
+      return;
+    }
+    if (
+      !Number.isFinite(quoteValue) ||
+      quoteValue < 0 ||
+      (order.bot_quote_mode === 'RATE' && quoteValue <= 0)
+    ) {
+      this.orderReportError.set('El valor no puede ser negativo y la tasa debe ser mayor que cero.');
+      return;
+    }
+    if (this.editOriginAccount() === this.editDestinationAccount()) {
+      this.orderReportError.set('La moneda de origen y destino deben ser distintas.');
+      return;
+    }
+    if (!reason) {
+      this.orderReportError.set('El motivo de corrección es obligatorio.');
+      return;
+    }
+
+    this.submitting.set(true);
+    this.orderReportError.set(null);
+    try {
+      const ownerId = this.editOriginOwnerAccountId();
+      const { data, error } = await this.supabase.updateRemittanceOrderFull({
+        p_order_id: order.id,
+        p_origin_account: this.editOriginAccount(),
+        p_destination_account: this.editDestinationAccount(),
+        p_origin_owner_account_id: ownerId || null,
+        p_clear_owner_account: this.initialOriginOwnerAccountId() !== '' && ownerId === '',
+        p_amount_received_origin: amountReceived,
+        p_amount_to_deliver_dest: amountToDeliver,
+        p_bot_quote_value: quoteValue,
+        p_voucher_date: order.voucher_date ?? null,
+        p_processed_date: order.processed_date ?? null,
+        p_reason: reason,
+      });
+      if (error || !data) {
+        this.orderReportError.set(error?.message ?? 'No se confirmó la corrección de la orden.');
+        return;
+      }
+      this.editingOrder.set(null);
+      this.successMessage.set('Orden corregida y registrada en auditoría.');
+      await Promise.all([this.loadOrderReport(), this.loadData()]);
+    } catch (error: unknown) {
+      this.orderReportError.set(
+        `No se pudo corregir la orden: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  async recalculateOrder(order: RemittanceOrder): Promise<void> {
+    if (
+      !window.confirm(
+        `¿Recalcular las tasas vigentes y la utilidad oficial solo para la orden ${order.id.slice(0, 8)}?`
+      )
+    ) {
+      return;
+    }
+    this.submitting.set(true);
+    this.orderReportError.set(null);
+    this.successMessage.set(null);
+    try {
+      const { data, error } = await this.supabase.recalculateOrderRates({
+        p_order_id: order.id,
+        p_clear_overrides: true,
+        p_reason: `Recálculo individual desde Cortes: ${order.id}`,
+      });
+      if (error) {
+        this.orderReportError.set(`No se pudo recalcular la orden: ${error.message}`);
+        return;
+      }
+      this.successMessage.set(`Orden recalculada (${data ?? 0} registro actualizado).`);
+      await this.loadOrderReport();
+    } catch (error: unknown) {
+      this.orderReportError.set(
+        `No se pudo recalcular la orden: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  async recalculateFilteredCutoff(): Promise<void> {
+    const cutoffId = this.orderReportCutoffId();
+    const cutoff = this.cutoffs().find((item) => item.id === cutoffId);
+    if (!cutoff) return;
+    if (
+      !window.confirm(
+        `¿Recalcular las tasas y utilidad oficial para las ${this.reportOrders().length} órdenes del corte "${cutoff.name}"?`
+      )
+    ) {
+      return;
+    }
+    this.submitting.set(true);
+    this.orderReportError.set(null);
+    this.successMessage.set(null);
+    try {
+      const { data, error } = await this.supabase.recalculateOrderRates({
+        p_cutoff_id: cutoff.id,
+        p_clear_overrides: true,
+        p_reason: `Recálculo del corte desde Cortes: ${cutoff.name}`,
+      });
+      if (error) {
+        this.orderReportError.set(`No se pudo recalcular el corte: ${error.message}`);
+        return;
+      }
+      this.successMessage.set(`Corte recalculado (${data ?? 0} órdenes actualizadas).`);
+      await Promise.all([this.loadOrderReport(), this.loadData()]);
+    } catch (error: unknown) {
+      this.orderReportError.set(
+        `No se pudo recalcular el corte: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  openCancelOrder(order: RemittanceOrder): void {
+    this.cancelingOrder.set(order);
+    this.cancelReason.set('');
+    this.orderReportError.set(null);
+  }
+
+  async confirmCancelOrder(): Promise<void> {
+    const order = this.cancelingOrder();
+    const reason = this.cancelReason().trim();
+    if (!order || !reason) {
+      this.orderReportError.set('El motivo de anulación es obligatorio.');
+      return;
+    }
+    this.submitting.set(true);
+    this.orderReportError.set(null);
+    try {
+      const { error } = await this.supabase.cancelRemittanceOrder(order.id, reason);
+      if (error) {
+        this.orderReportError.set(`No se pudo anular la orden: ${error.message}`);
+        return;
+      }
+      this.cancelingOrder.set(null);
+      this.successMessage.set('Orden anulada y registrada en auditoría.');
+      await Promise.all([this.loadOrderReport(), this.loadData()]);
+    } catch (error: unknown) {
+      this.orderReportError.set(
+        `No se pudo anular la orden: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  editOrderLedgerEntry(entryId: string): void {
+    const entry = this.reportLedgerEntries().find((item) => item.id === entryId);
+    if (!entry) {
+      this.orderReportError.set('El movimiento ya no está disponible para corregir.');
+      return;
+    }
+    this.correctionWorkspace()?.openCorrectionForEntry(entry);
+  }
+
+  async refreshAfterFinancialCorrection(): Promise<void> {
+    await Promise.all([this.loadOrderReport(), this.loadData()]);
   }
 
   exportOrderReportExcel(): void {
@@ -792,6 +1225,7 @@ export class CortesComponent implements OnInit {
         Ruta: `${order.origin_account} → ${order.destination_account}`,
         Estado: getOrderStatusLabel(order.status),
         'Cuenta(s) receptora(s)': incomeAccounts.join('; ') || 'Sin ingreso registrado',
+        'Cuenta de entrada de la orden': this.orderIncomeAccountLabel(order),
         'Ingreso recibido': order.amount_received_origin,
         'Moneda de ingreso': order.origin_account,
         'Movimientos de ingreso': summary.incomeCount,
@@ -805,6 +1239,7 @@ export class CortesComponent implements OnInit {
         'Gastos bancarios USDT congelado': summary.feeUsdt,
         'Gastos sin USDT registrado': summary.feeMissingUsdtCount,
         'Gastos sin envío identificable': summary.unlinkedFeeCount,
+        'Utilidad neta oficial USDT': this.orderNetProfit(order.id) ?? '',
       };
     });
 
@@ -975,9 +1410,7 @@ export class CortesComponent implements OnInit {
   }
 
   editOperatingExpense(expense: CashLedgerEntry): void {
-    void this.router.navigate(['/caja'], {
-      queryParams: { editEntryId: expense.id },
-    });
+    this.correctionWorkspace()?.openCorrectionForEntry(expense);
   }
 
   toggleOperatingExpense(expenseId: string): void {
@@ -1076,29 +1509,6 @@ export class CortesComponent implements OnInit {
 
     this.successMessage.set(`Corte "${cutoff.name}" cerrado. Se congelaron los totales.`);
     this.submitting.set(false);
-    await this.loadData();
-  }
-
-  async onRecalculateCutoff(cutoff: Cutoff): Promise<void> {
-    if (!window.confirm(`¿Recalcular todas las tasas y ganancia del corte "${cutoff.name}" con las tasas vigentes?`)) {
-      return;
-    }
-    this.submitting.set(true);
-    this.errorMessage.set(null);
-    this.successMessage.set(null);
-
-    const { data, error } = await this.supabase.recalculateOrderRates({
-      p_cutoff_id: cutoff.id,
-      p_clear_overrides: true,
-      p_reason: `Recálculo de corte "${cutoff.name}"`,
-    });
-
-    this.submitting.set(false);
-    if (error) {
-      this.errorMessage.set(`Error al recalcular corte: ${error.message}`);
-      return;
-    }
-    this.successMessage.set(`Corte "${cutoff.name}" recalculado (${data ?? 0} órdenes actualizadas).`);
     await this.loadData();
   }
 

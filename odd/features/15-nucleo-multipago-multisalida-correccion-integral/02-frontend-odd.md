@@ -4,7 +4,7 @@
 - **Agente Responsable:** `frontend-odd`
 - **Contrato Backend Base:** [`01-backend-odd.md`](./01-backend-odd.md)
 - **Fecha:** `2026-12-21`
-- **Estado:** `READY_FOR_QA`
+- **Estado:** `IMPLEMENTED_PENDING_QA`
 
 ---
 
@@ -25,6 +25,7 @@
   - `src/app/models/order-financial-detail.models.ts`
   - `src/app/models/order-financial-detail.models.spec.mjs`
   - `src/app/shared/order-financial-detail.component.ts`
+  - `src/app/shared/financial-correction-workspace.component.ts`
   - `src/app/app.routes.ts`
   - `src/app/app.component.ts`
   - `src/app/pages/movimientos/movimientos.component.ts`
@@ -62,7 +63,7 @@
   1. Mantener compatibilidad de métodos legacy vigentes (`tasas`, `monedas`, `P2P`, `traspasos`, `cierre-caja` diario) mientras se habilitan los flujos del nuevo núcleo en `/atencion`, `/operador-bs`, `/caja`, `/cierre-caja`, `/rentabilidad`, `/cortes` y `/audit`.
   2. Restringir `/rentabilidad` en `app.routes.ts` y `app.component.ts` a `['admin', 'operador_control']` en paridad 1:1 con RLS.
   3. Mostrar todo el historial de categorías de salida Bs; permitir corrección entre las seis categorías de Operador Bs solo a Admin/Control, manteniendo el motivo obligatorio y la auditoría integral. No ampliar permisos RPC para el rol Operador Bs.
-  4. Crear `/movimientos` como pantalla independiente de control financiero para Admin/Control, manteniendo intactos los flujos existentes de Caja. La página tendrá dos vistas conmutables (libro individual y resumen por orden/operación), filtros por campo y acciones directas que abren/ejecutan el flujo adecuado sin saltarse las RPCs auditadas.
+  4. Crear `/movimientos` como pantalla independiente de consulta financiera para Admin/Control, con libro y resumen filtrables. Por decisión posterior del usuario, concentrar toda edición/corrección financiera transaccional en `/cortes`; `/movimientos`, Caja y demás pantallas conservan solo las acciones operativas no correctivas.
 
 ---
 
@@ -125,8 +126,8 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - Las demás categorías disponibles para movimientos normales permanecen fuera de la clasificación operativa.
 - `/caja` ofrece un filtro visible `Todos / Gastos operativos / Gastos normales`.
 - El modal de edición conserva los grupos de categorías para movimientos normales/operativos generales. Excepción auditada: si el egreso pertenece a las seis categorías del Operador Bs, se permite corregirlo entre ellas (incluye sueldo → pago solicitado/préstamo); el cálculo de gasto operativo sigue contando solo las cuatro categorías operativas.
-- `/cortes` permite abrir el movimiento operativo pendiente directamente en `/caja` y editarlo mediante la corrección integral existente.
-- La navegación de edición consulta el movimiento por ID directamente, sin depender del límite/paginación de la tabla de Caja, y muestra el error de consulta si ya no está disponible.
+- `/cortes` abre y corrige el movimiento operativo pendiente dentro del propio centro de control, mediante la RPC integral existente.
+- La edición central consulta cada movimiento por ID directamente, sin depender de límites/paginación, y muestra el error si ya no está disponible.
 - El backend sigue siendo autoridad final y el corte cerrado continúa protegido por las reglas contables existentes.
 
 ### 5.7 Detalle Financiero por Orden y Exportación
@@ -143,7 +144,7 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - **Contrato Backend:** `register_operating_outflow` acepta las seis categorías de salida Bs (`RECARGA_SALDO`, `DELIVERY`, `PAGO_SUELDO_BS`, `DIFERENCIA_AVANCE`, `PRESTAMO`, `PAGO_SOLICITADO`). La clasificación contable operativa sigue limitada a las primeras cuatro; `PRESTAMO` y `PAGO_SOLICITADO` permanecen como egresos no operativos.
 - **Gateway:** `CashLedgerFilter.offset` permite paginar `getCashLedger()` y `getAllCashLedger()` recupera todas las páginas ordenadas de forma estable. `/operador-bs` consulta el historial VES para cualquiera de las seis categorías y ofrece filtro `Todas / categoría`.
 - **Presentación:** el historial distingue los estados loading/error/empty/data y mantiene los registros reversados visibles sin duplicar los contra-asientos. Un filtro por categoría facilita encontrar `Pago solicitado` y `Préstamo`; por defecto muestra las seis categorías, incluso cuando el asiento incorrecto todavía figure como sueldo.
-- **Corrección y permisos:** Admin y Operador Control ven `Editar en Caja`, que abre el movimiento por ID en `/caja`. El editor permite corregir una categoría entre las seis categorías de egresos del Operador Bs (incluido `PAGO_SUELDO_BS` → `PAGO_SOLICITADO`); las demás categorías conservan la separación operativa/normal. Se exige motivo y se usa `correct_cash_ledger_entry_integral`, autorizado por backend solo a Admin/Control. Operador Bs puede consultar el historial, pero no editarlo.
+- **Corrección y permisos:** la consulta de historial VES en `/operador-bs` es de solo lectura y no enlaza a un formulario de Caja. Admin/Control corrige desde el espacio centralizado de `/cortes`, que permite reclasificar entre las seis categorías de egresos Bs (incluye `PAGO_SUELDO_BS` → `PAGO_SOLICITADO`); exige motivo y usa `correct_cash_ledger_entry_integral`. Operador Bs no recibe acceso de edición.
 - [x] **CA-FE-10:** el historial VES permite filtrar y consultar todas las páginas de egresos activos/reversados de `PRESTAMO` y `PAGO_SOLICITADO`, además de identificar registros aún categorizados como sueldo.
 - [x] **CA-FE-11:** Admin/Control puede abrir una salida de Bs desde su ID, cambiar `PAGO_SUELDO_BS` a `PAGO_SOLICITADO` o `PRESTAMO` con motivo obligatorio y recibir el resultado/error del RPC; Operador Bs no recibe acción de edición.
 
@@ -152,12 +153,25 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - **Vistas:** `Libro de movimientos` (un renglón por pago, solicitud, ejecución o asiento ledger) y `Resumen por orden/operación` (rentabilidad oficial con detalle expandible). Los registros normalizados no se duplican con sus asientos ledger vinculados.
 - **Búsqueda y filtros:** búsqueda por identificador/código/nota/referencia/beneficiario, fecha desde/hasta, moneda, cuenta dueña, categoría y tipo/estado; filtros funcionan sobre el conjunto completo cargado, con consultas paginadas.
 - **Datos por renglón:** fecha, orden/operación, movimiento y dirección, moneda, monto, cuenta receptora/pagadora, tasa aplicada, equivalente USDT congelado, comisión/entrega cuando aplique, tasa de orden y ganancia neta oficial. Las ganancias y tasas oficiales se consumen de `v_order_profitability`/`v_operation_profitability`; no se recalculan en Angular.
-- **Acciones por tipo:** Confirmar pago pendiente mediante `confirm_operation_payment`; ejecutar salida pendiente/parcial llevando a `Caja` con el ID preseleccionado en Ejecutor Universal; corregir pagos, solicitudes o ejecuciones llevando a su formulario individual preseleccionado; los asientos ledger legacy abren el modal de Caja por ID. Todos los cambios conservan motivo, permisos y auditoría del backend.
+- **Acciones por tipo:** esta pantalla es de consulta; mantiene confirmar pago y ejecutar salida, pero no ofrece acciones de edición/corrección. Las correcciones se realizan exclusivamente desde `/cortes`, con motivo, permisos y auditoría del backend.
 - **Exportación:** Excel exporta la vista activa y su subconjunto filtrado (libro o resumen); cada archivo identifica moneda, cuenta, tasas, montos y utilidades oficiales.
 - **Estados:** loading, error visible, vacío y data; botones quedan bloqueados mientras se actualiza/exporta; filtros se pueden limpiar.
 - [ ] **CA-FE-12:** la tabla no duplica pagos/ejecuciones normalizados con los asientos asociados, pagina todo el historial y cada filtro reduce correctamente los resultados.
 - [ ] **CA-FE-13:** ambas vistas presentan importes/tasas/cuentas y ganancia oficial; Excel exporta el subconjunto filtrado con encabezados legibles.
-- [ ] **CA-FE-14:** confirmar, ejecutar y corregir desde acciones individuales abre/ejecuta la operación correcta; las correcciones conservan motivo y permiso Admin/Control.
+- [x] **CA-FE-14:** confirmar y ejecutar permanecen disponibles desde sus flujos operativos; las correcciones no se ofrecen desde `/movimientos` y se centralizan en `/cortes`.
+
+### 5.10 Edición y Corrección Financiera Centralizada en `/cortes`
+- **Decisión confirmada por el usuario:** la sección `Detalle de ingresos y envíos por orden` de `/cortes` será el único lugar para editar o corregir movimientos financieros, incluyendo registros independientes y ajustes de saldo inicial. Quitar formularios y acciones de corrección de `/caja`, `/rentabilidad`, `/movimientos`, `/operador-bs` y `/cierre-caja`. Mantener operaciones no correctivas (confirmar pagos, ejecutar envíos, asignar/crear/cerrar cortes, configurar monedas y cuentas).
+- **Datos visibles por orden:** ruta, fecha, monto recibido, cuenta dueña receptora (desde `origin_owner_account_id`/`OwnerAccount`), gastos/enlaces y utilidad neta oficial desde `v_order_profitability`; no recalcular utilidad en Angular.
+- **Edición de orden:** desde cada fila del detalle se abre el formulario individual reutilizando `update_remittance_order_full`, se exigen validaciones y motivo; tras guardar, recargar órdenes, detalle de ledger y rentabilidad oficial.
+- **Recálculo:** permitir recálculo de una orden mediante `recalculate_order_rates(p_order_id)` y recálculo masivo del corte actualmente filtrado mediante `recalculate_order_rates(p_cutoff_id)`. Confirmar explícitamente; el backend sigue definiendo tasas/utilidades. Quitar los botones de recálculo de `/rentabilidad` y tarjetas de cortes, dejando las acciones en el detalle.
+- **Movimientos independientes:** agregar en `/cortes` un libro de movimientos sin orden que incluya asientos legacy, pagos, salidas solicitadas, ejecuciones y reversas normalizadas sin duplicar asientos activos vinculados. Agregar corrección por fila con el RPC integral correspondiente (`correct_cash_ledger_entry_integral`, `reverse_cash_ledger_entry_integral`, `correct_operation_payment_integral`, `correct_operation_disbursement_integral`, `correct_disbursement_execution_integral`).
+- **Balances iniciales:** mostrar cuentas dueñas y balance de apertura; la corrección se hace desde `/cortes` con `correct_owner_account_opening_balance` y motivo obligatorio. `/cierre-caja` conserva el historial y la consulta de balances, sin el formulario de edición.
+- **Acceso:** únicamente `admin` y `operador_control`, en paridad con los guards y permisos RPC/RLS existentes. No ampliar permisos backend.
+- **Estados:** loading/error/empty/data por sección; errores de RPC visibles; formularios bloqueados durante guardado; motivo obligatorio; refresh tras éxito.
+- [x] **CA-FE-15:** el detalle de `/cortes` muestra cuenta receptora y utilidad oficial, permite editar una orden y recalcular una orden o un corte con confirmación.
+- [x] **CA-FE-16:** la sección independiente permite corregir/revertir movimientos y balances iniciales desde `/cortes`, conserva las RPCs auditadas y evita duplicar registros normalizados.
+- [x] **CA-FE-17:** los controles de corrección se retiraron de las demás pantallas; siguen disponibles confirmación/ejecución y configuración no correctiva; el acceso está limitado por la ruta existente a Admin/Control.
 
 ---
 
@@ -173,70 +187,62 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - **Cambios en Componentes Standalone (`src/app/pages/`):**
   - `atencion/atencion.component.ts`: Nuevo flujo multipago + multisalida + asignación M:N con disponibilidad en vivo (`computed()`), idempotencia y tabla de verificación bancaria (`⏳` / `✅` / `Crédito por cobrar`).
   - `operador-bs/operador-bs.component.ts`: Consumo de `v_disbursement_queue` mostrando `origin_accounts_summary` y badge `✅`/`⏳`, bloqueo de pagos sin confirmar, ejecución parcial/total `VES` vía `executeDisbursement`, salidas operativas vía `registerOperatingOutflow` con campo opcional de empleado e historial (`Activa` / `Reversada`).
-  - `caja/caja.component.ts`: Pestañas `✅ Confirmar Pagos`, `🌐 Ejecutor Universal` (soporta `USDT -> Moneda`, tasa efectiva en vivo, sobregiro/override exclusivo Admin/Control) y `🛡️ Corrección Integral` (pagos, salidas y ejecuciones). Modal de edición de movimientos corregido con `VALID_CASH_LEDGER_CATEGORIES` y conectado a `correctCashLedgerEntryIntegral` y `reverseCashLedgerEntryIntegral`. Corrección de `receivableCollectionCutoff` a `getCurrentCutoffPeriod()`.
-  - `cierre-caja/cierre-caja.component.ts`: Modal de corrección de balance inicial conectado a `correctOwnerAccountOpeningBalance` con motivo obligatorio y tabla de historial formal (`owner_account_opening_history`).
-  - `rentabilidad/rentabilidad.component.ts`: Corrección del bug `p_clear_owner_account` usando `initialOriginOwnerAccountId`, nueva tabla consolidada de `v_operation_profitability`, eliminación de mención visible a `PostgreSQL` (`BUG-01`) y uso de `getRoleLabel()` en `currentRoleLabel` (`BUG-02`).
+  - `caja/caja.component.ts`: Se conservan las pestañas `✅ Confirmar Pagos` y `🌐 Ejecutor Universal` (soporta `USDT -> Moneda`, tasa efectiva en vivo, sobregiro/override exclusivo Admin/Control). Se retiran las acciones y entradas por query param de corrección; las operaciones de confirmar y ejecutar permanecen disponibles.
+  - `cierre-caja/cierre-caja.component.ts`: Se conserva la consulta de balances e historial formal (`owner_account_opening_history`); la edición del saldo inicial queda centralizada en `/cortes`.
+  - `rentabilidad/rentabilidad.component.ts`: La pantalla permanece de solo lectura para correcciones, conserva la tabla consolidada de `v_operation_profitability` y el detalle por orden; edición, anulación y recálculo se trasladan a `/cortes`.
   - `caja/caja.component.ts` (corrección QA `BUG-01`): Eliminación de mención visible a `PostgreSQL` en nota referencial de vista previa.
-  - `cortes/cortes.component.ts`: Incorporación de `snapshot_operating_expenses_usdt` en tarjetas de cortes cerrados y exportación Excel.
-    - Separa gastos operativos pendientes de otros egresos y agrega navegación directa a Caja para corregir un gasto operativo pendiente.
-    - Añade reporte de órdenes filtrable por todos los cortes, órdenes sin corte o un corte específico, con detalle expandible y exportación Excel.
+  - `cortes/cortes.component.ts`: Incorpora `snapshot_operating_expenses_usdt`, separa gastos operativos pendientes de otros egresos y añade el reporte filtrable por corte, detalle expandible, cuenta receptora, utilidad oficial y exportación Excel.
+    - Centraliza edición, anulación y recálculo individual de órdenes, recálculo del corte filtrado y apertura de correcciones de asientos vinculados.
+    - Integra el espacio de corrección independiente y actualiza datos de órdenes y movimientos tras una mutación.
+  - `shared/financial-correction-workspace.component.ts`: Libro filtrable de movimientos independientes y balances de apertura; corrige o revierte asientos, pagos, salidas y ejecuciones con motivo obligatorio y los RPCs integrales existentes. Deduplica las entidades normalizadas y sus asientos activos asociados.
   - `models/order-financial-detail.models.ts` y `shared/order-financial-detail.component.ts`: Mapeo tipado de ingresos, envíos y gastos bancarios; resumen de valores USDT disponibles/faltantes; tabla de detalle compartida por Rentabilidad y Cortes.
   - `rentabilidad/rentabilidad.component.ts`: Detalle financiero expandible por orden y libro Excel con resumen y movimientos.
   - `supabase.service.ts`: Consultas paginadas de órdenes, rentabilidad y ledger por lotes de IDs; orden estable para evitar omisiones entre páginas.
   - `models/order-financial-detail.models.spec.mjs`: Pruebas AAA de movimientos vinculados y no vinculados, orden envío/comisión y USDT ausente.
   - `models/accounting.models.ts`: Catálogo compartido de las seis categorías de egreso del Operador Bs, clasificación de las cuatro categorías operativas y reglas de categorías permitidas al corregir movimientos.
   - `supabase.service.ts`: `getCashLedger()` admite `offset` con orden estable y `getAllCashLedger()` recupera todos los registros en páginas de 500.
-  - `operador-bs/operador-bs.component.ts`: Historial completo VES filtrable por categoría para identificar préstamos/pagos solicitados y registros aún mal clasificados; `Editar en Caja` navega por ID solo para Admin/Control. Se ajustan textos para llamar egresos a todas las categorías sin clasificar préstamos/pagos solicitados como gastos operativos.
-  - `caja/caja.component.ts`: El editor permite corrección entre las seis categorías de salida Bs, manteniendo grupos de categorías para otros egresos y usando la RPC de corrección auditada.
+  - `operador-bs/operador-bs.component.ts`: Historial completo VES filtrable por categoría para identificar préstamos/pagos solicitados y registros aún mal clasificados; se retira el enlace de corrección. Operador Bs conserva sus flujos operativos sin acceso de edición.
+  - `caja/caja.component.ts`: Se conservan confirmación, ejecución y configuración; se retiran de la interfaz los formularios y acciones de corrección, incluidas ediciones de asientos y reversión de ingresos.
   - `models/accounting.models.spec.mjs`: Pruebas de corrección sueldo → pago solicitado/préstamo y preservación de la separación para categorías ajenas al Operador Bs.
   - `audit/audit.component.ts`: Etiquetas en español para módulos del nuevo núcleo e interpretación clara de `financial_revisions`, confirmaciones `✅` y reversiones.
   - `models/financial-movements.models.ts` y `models/financial-movements.models.spec.mjs`: Mapeo tipado de pagos, solicitudes, ejecuciones y asientos legacy; deduplicación del asiento activo ya representado por la entidad normalizada; resumen con ganancias oficiales y pruebas unitarias.
   - `supabase.service.ts`: Consultas paginadas completas para libro, pagos, salidas, ejecuciones y rentabilidad de operaciones, además de filtros por ID para abrir registros fuera de las listas iniciales.
-  - `pages/movimientos/movimientos.component.ts`: Centro financiero con tabla y resumen, búsqueda, filtros por fechas, moneda, cuenta, categoría, tipo y estado; detalle expandible, exportación Excel de la vista activa filtrada y acciones conectadas a los flujos auditados existentes.
+  - `pages/movimientos/movimientos.component.ts`: Centro financiero con tabla y resumen, búsqueda, filtros por fechas, moneda, cuenta, categoría, tipo y estado; detalle expandible y exportación Excel de la vista activa filtrada, sin acciones de corrección.
   - `app.routes.ts` y `app.component.ts`: Ruta y navegación `/movimientos` protegidas para Admin/Control.
-  - `caja/caja.component.ts`: Query params para preseleccionar pagos, salidas y ejecuciones en formularios de corrección o ejecución existentes.
+  - `caja/caja.component.ts`: Los query params de ejecución universal se conservan; se retiran los query params que abrían formularios de edición y corrección.
 
 ---
 
 ## Stage 7 — Verify & Evidence (Verificación y Hand-off para QA)
-- **Validaciones ejecutadas (`ng build` / chequeo de tipos / barrido UI):**
+- **Validaciones ejecutadas:**
   ```powershell
   Set-Location "C:\Users\J_Bra\.gemini\antigravity\scratch\TasasCambiosDorado"
   npm.cmd run build
   # Exit code: 0
-  # Application bundle generation complete. [6.995 seconds]
-  # Initial total: 1.25 MB | 0 errores de compilación TypeScript/Angular
+  # Application bundle generation complete. [4.779 seconds]
+  # Initial total: 1.33 MB | 0 errores ni advertencias de compilación Angular/TypeScript
 
-  node --experimental-strip-types --test src/app/models/accounting.models.spec.mjs src/app/models/order-financial-detail.models.spec.mjs
-  # tests 5 | pass 5 | fail 0
+  node --experimental-strip-types --test src/app/models/accounting.models.spec.mjs src/app/models/order-financial-detail.models.spec.mjs src/app/models/financial-movements.models.spec.mjs
+  # tests 8 | pass 8 | fail 0
 
-  Get-ChildItem -Path "src/app" -Recurse -Filter "*.ts" | Select-String -Pattern "PostgreSQL|RLS"
-  # 0 coincidencias en plantillas UI (únicamente comentario JSDoc interno en accounting.models.ts:639)
+  git diff --check
+  # Exit code: 0
   ```
-- **Evidencias de cumplimiento de CA-FE-01..CA-FE-11:**
-  - Compilación de producción `ng build` exitosa sin errores ni advertencias bloqueantes.
-  - Paridad 1:1 verificada entre `01-backend-odd.md`, `15_nucleo_multipago_multisalida_correccion_integral.sql`, `accounting.models.ts` y `supabase.service.ts`.
-  - Separación visible implementada en `/caja`: filtros `Todos`, `Gastos operativos` y `Gastos normales`.
-  - Modal de corrección mantiene los grupos de categorías para movimientos ajenos al Operador Bs y permite reclasificar egresos del Operador Bs entre sus seis categorías.
-  - `/cortes` permite editar directamente desde la bandeja de gastos operativos pendientes mediante navegación a `/caja?editEntryId=<id>`.
-  - `/rentabilidad` y `/cortes` exponen el detalle por orden y exportan un libro con resumen y movimientos; las pruebas del mapeo pasan (3/3), incluidas asociaciones ambiguas y ejecución contradictoria.
-  - `/operador-bs` carga historial VES paginado de las seis categorías, permite filtrar `Pago solicitado` y `Préstamo`, y ofrece `Corregir` únicamente a Admin/Control.
-  - `/caja` permite reclasificar una salida entre categorías Bs compatibles, exige motivo y utiliza la RPC de corrección integral auditada; sueldo mal clasificado puede cambiarse a pago solicitado o préstamo.
-  - `npm.cmd run build`: PASS con aplicación Angular compilada.
-- **Evidencia adicional de `/movimientos`:**
-  - `npm.cmd run build`: PASS después de agregar la ruta, consultas paginadas, tabla, filtros y acciones.
-  - `node --experimental-strip-types --test src/app/models/accounting.models.spec.mjs src/app/models/order-financial-detail.models.spec.mjs src/app/models/financial-movements.models.spec.mjs`: 8 pruebas PASS, 0 FAIL. Incluyen deduplicación de pagos/ejecuciones y preservación de reversas.
-  - El servidor local llegó a `/login`; la vista financiera requiere autenticación y no se validó visualmente sin una sesión autorizada. Mantener CA-FE-12..14 pendientes del smoke test QA contra una cuenta de prueba.
+- **Evidencias de cumplimiento:**
+  - Compilación de producción exitosa sin errores ni advertencias Angular/TypeScript.
+  - Las 8 pruebas de modelos pasan: categorías de gastos, detalle por orden, asociación de comisiones, ausencia de tasas congeladas, deduplicación de pagos/ejecuciones y uso de utilidad oficial.
+  - `git diff --check` pasa.
+  - Correcciones de orden y movimientos tienen como destino visible `/cortes`; `/rentabilidad`, `/caja`, `/movimientos`, `/operador-bs` y `/cierre-caja` ya no exponen acciones de corrección.
+  - La autenticación local redirige a `/login`; no se validó visualmente el flujo con sesión Admin/Control. Mantener pendiente el smoke test autenticado.
 - **Hand-off para el Agente QA (`qa-functional`):**
   - **Rutas y flujos listos para probar:**
     1. `/atencion`: Crear operación con 2 pagos (`COP` + `USD-USA`) y 2 salidas con asignación M:N; verificar estado `⏳ Pendiente de confirmar`.
     2. `/caja` (pestaña `✅ Confirmar Pagos`): Confirmar pagos en 1 clic (`✅ Confirmado`).
     3. `/operador-bs`: Verificar que la cola VES muestra `origin_accounts_summary` y badge `✅`/`⏳`, probar bloqueo sin confirmación, ejecutar abono parcial/total VES y registrar salida operativa (`PAGO_SUELDO_BS` con empleado) verificando historial (`Activa`/`Reversada`).
     4. `/caja` (pestaña `🌐 Ejecutor Universal`): Ejecutar salida `100,000 COP` desde cuenta `USDT` verificando tasa efectiva en vivo y sobregiro/override exclusivo Admin/Control.
-    5. `/caja` (modal de edición y pestaña `🛡️ Corrección Integral`): Verificar categorías reales válidas, corrección integral y reversión sin borrado físico.
-    6. `/cierre-caja`: Editar balance inicial con motivo obligatorio y validar historial formal de apertura.
-    7. `/rentabilidad`: Verificar bloqueo de ruta para `atencion_cliente`/`operador_bs`, conservación de `origin_owner_account_id` al editar órdenes y tabla consolidada de operaciones.
-    8. `/cortes` y `/audit`: Verificar `Gastos Operativos` en cortes cerrados y trazabilidad humanizada de revisiones, confirmaciones `✅` y reversiones.
-    9. `/rentabilidad` y `/cortes`: Abrir una orden con varios ingresos/envíos, validar montos, fechas, cuenta receptora y comisiones asociadas/no asociadas; exportar a Excel y comprobar las hojas `Resumen por orden` y `Movimientos`, incluyendo el filtro de corte seleccionado.
-    10. `/operador-bs`: Filtrar `Pago solicitado`, `Préstamo` y `Pago de sueldo`; localizar el registro mal clasificado. Como Admin/Control, usar `Corregir` en un asiento activo y cambiar categoría con motivo; verificar en Caja el nuevo asiento activo y el original reversado. Como Operador Bs, confirmar que no aparece la acción de edición.
-    11. `/movimientos` (Admin/Control): comprobar que el libro no duplique pagos/ejecuciones con sus asientos activos, y que conserva reversas; probar búsqueda y filtros de fecha, moneda, cuenta, categoría, tipo y estado; expandir detalle por orden/operación y exportar cada vista filtrada a Excel. Confirmar un pago pendiente y abrir una salida/ejecución para ejecutar o corregir; verificar permisos y motivo obligatorio en los formularios existentes.
+    5. `/cortes`: En una orden con varios ingresos/envíos, revisar fechas, importes, cuenta receptora y utilidad oficial; editar la orden y un movimiento desde el detalle usando motivo obligatorio; recalcular una orden y luego un corte concreto; validar refresco de datos y exportación Excel.
+    6. `/cortes`: Buscar movimientos independientes, corregir un asiento/pago/salida/ejecución y reversar un asiento; comprobar que las reversas quedan visibles y no se duplican los asientos normalizados.
+    7. `/cortes`: Corregir el balance inicial de una cuenta con motivo obligatorio y verificar el historial.
+    8. `/caja`, `/movimientos`, `/operador-bs`, `/cierre-caja` y `/rentabilidad`: comprobar que no aparecen controles de corrección, y que siguen disponibles confirmar pagos, ejecutar salidas, consultar balances e historial y las demás operaciones no correctivas.
+    9. `/cortes` y `/audit`: verificar gastos operativos de cortes cerrados y trazabilidad humanizada de revisiones, confirmaciones y reversiones.
+    10. `/movimientos`: comprobar búsqueda, filtros, exportación y deduplicación; confirmar un pago y abrir una salida para ejecución sin ofrecer formularios de corrección.

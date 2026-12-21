@@ -8,7 +8,6 @@ import {
   getClientOperationStatusLabel,
   getCashCategoryLabel,
   getOrderStatusLabel,
-  getRoleLabel,
   getTodayIsoDate,
   isOwnerAccountCompatible,
   OperationProfitabilityView,
@@ -81,8 +80,7 @@ import { OrderFinancialDetailComponent } from '../../shared/order-financial-deta
         </div>
       } @else {
         <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-sm">
-          <strong>Solo lectura</strong> — Tu rol ({{ currentRoleLabel() }}) permite visualizar el reporte.
-          La edición está reservada para <strong>Control</strong> y <strong>Admin</strong>.
+          <strong>Solo lectura</strong> — Las correcciones financieras se realizan desde Cortes.
         </div>
       }
 
@@ -560,18 +558,9 @@ export class RentabilidadComponent implements OnInit {
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
   readonly getCashCategoryLabel = getCashCategoryLabel;
-  readonly currentRoleLabel = computed(() => {
-    const role = this.currentProfile()?.role;
-    return role ? getRoleLabel(role) : '';
-  });
-
-  readonly currentProfile = this.supabase.currentProfile;
   readonly successMessage = signal('');
 
-  readonly canEdit = computed(() => {
-    const role = this.currentProfile()?.role;
-    return role === 'admin' || role === 'operador_control';
-  });
+  readonly canEdit = computed(() => false);
 
   readonly dailyProfit = signal<DailyNetProfit[]>([]);
   readonly orderProfit = signal<OrderProfitability[]>([]);
