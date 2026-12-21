@@ -9,17 +9,23 @@ import {
   CashEntryType,
   CashLedgerEntry,
   DailyRate,
+  DisbursementExecution,
+  DisbursementQueueItem,
   formatShortDateTime,
+  generateIdempotencyKey,
   getCashCategoryLabel,
   getCashEntryTypeLabel,
   getCurrentCutoffPeriod,
+  getDisbursementStatusLabel,
   getOrderStatusLabel,
   getTodayIsoDate,
   isOwnerAccountCompatible,
   OwnerAccount,
   P2pDirection,
+  PaymentBalanceView,
   RemittanceOrder,
   roundToDecimals,
+  VALID_CASH_LEDGER_CATEGORIES,
 } from '../../models/accounting.models';
 import { ExcelExportService } from '../../services/excel-export.service';
 import {
@@ -28,7 +34,16 @@ import {
 } from '../../shared/remittance-order-form.component';
 import { SupabaseService } from '../../services/supabase.service';
 
-type ControlTab = 'entry' | 'p2p' | 'payout' | 'transfer' | 'remittance' | 'rates';
+type ControlTab =
+  | 'entry'
+  | 'p2p'
+  | 'payout'
+  | 'transfer'
+  | 'remittance'
+  | 'rates'
+  | 'confirm'
+  | 'universal'
+  | 'integral';
 
 interface DailyLedgerGroup {
   date: string;
@@ -167,6 +182,55 @@ interface NonVesOrderQueueItem {
             "
           >
             5. Envío Control (ATC)
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('confirm')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'confirm'
+                ? 'bg-white border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            ✅ Confirmar Pagos
+            @if (pendingVerificationPayments().length > 0) {
+              <span class="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-rose-100 text-rose-800">
+                {{ pendingVerificationPayments().length }}
+              </span>
+            }
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('universal')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'universal'
+                ? 'bg-white border-amber-600 text-amber-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            🌐 Ejecutor Universal
+            @if (universalQueue().length > 0) {
+              <span class="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800">
+                {{ universalQueue().length }}
+              </span>
+            }
+          </button>
+
+          <button
+            type="button"
+            (click)="activeTab.set('integral')"
+            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
+            [ngClass]="
+              activeTab() === 'integral'
+                ? 'bg-white border-indigo-600 text-indigo-700'
+                : 'border-transparent text-slate-600 hover:text-slate-800'
+            "
+          >
+            🛡️ Corrección Integral
           </button>
         </div>
 
@@ -832,7 +896,7 @@ interface NonVesOrderQueueItem {
               <div>
                 <h2 class="text-lg font-semibold text-slate-800">Registrar orden ATC</h2>
                 <p class="text-sm text-slate-500">
-                  La vista previa es referencial; PostgreSQL calcula el resultado oficial.
+                  La vista previa es referencial; el servidor calcula y valida el resultado oficial.
                 </p>
               </div>
               <app-remittance-order-form
@@ -1118,6 +1182,611 @@ interface NonVesOrderQueueItem {
                 </table>
               </div>
             </div>
+          } @else if (activeTab() === 'confirm') {
+            <div class="space-y-4">
+              <div>
+                <h3 class="text-base font-semibold text-slate-800">
+                  Bandeja de Pagos por Confirmar (⏳ → ✅)
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Verifica en banco que el dinero ingresó realmente y confirma en un clic para habilitar los envíos.
+                </p>
+              </div>
+
+              @if (pendingVerificationPayments().length === 0) {
+                <div class="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-sm text-slate-500">
+                  No hay pagos pendientes de confirmación bancaria.
+                </div>
+              } @else {
+                <div class="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table class="w-full text-sm text-left">
+                    <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs">
+                      <tr>
+                        <th class="px-4 py-3">Expediente</th>
+                        <th class="px-4 py-3">Fecha Comprobante</th>
+                        <th class="px-4 py-3">Cuenta Receptora</th>
+                        <th class="px-4 py-3">Referencia</th>
+                        <th class="px-4 py-3 text-right">Monto Recibido</th>
+                        <th class="px-4 py-3 text-right">Equiv. USDT</th>
+                        <th class="px-4 py-3 text-center">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-200">
+                      @for (pay of pendingVerificationPayments(); track pay.payment_id) {
+                        <tr class="hover:bg-slate-50">
+                          <td class="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
+                            {{ pay.operation_code }}
+                          </td>
+                          <td class="px-4 py-3 text-xs text-slate-600">{{ pay.voucher_date }}</td>
+                          <td class="px-4 py-3 text-xs text-slate-700">
+                            {{ pay.owner_account_name || 'Sin cuenta' }}
+                            <span class="text-slate-400">({{ pay.currency_code }})</span>
+                          </td>
+                          <td class="px-4 py-3 text-xs font-mono text-slate-600">
+                            {{ pay.voucher_reference || '—' }}
+                          </td>
+                          <td class="px-4 py-3 text-right font-mono font-semibold text-slate-800">
+                            {{ pay.amount_received | number: '1.2-4' }} {{ pay.currency_code }}
+                          </td>
+                          <td class="px-4 py-3 text-right font-mono text-xs text-slate-600">
+                            {{ pay.usdt_equivalent | number: '1.2-4' }} USDT
+                          </td>
+                          <td class="px-4 py-3 text-center">
+                            <button
+                              type="button"
+                              (click)="confirmBankPayment(pay)"
+                              [disabled]="saving()"
+                              class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-50"
+                            >
+                              Confirmar ✅
+                            </button>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+            </div>
+          } @else if (activeTab() === 'universal') {
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div class="lg:col-span-7 space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-base font-semibold text-slate-800">
+                    Cola Universal de Salidas (Todas las Monedas)
+                  </h3>
+                  <span class="text-xs text-slate-500">{{ universalQueue().length }} pendientes</span>
+                </div>
+
+                @if (universalQueue().length === 0) {
+                  <div class="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-sm text-slate-500">
+                    No hay salidas pendientes de ejecución.
+                  </div>
+                } @else {
+                  <div class="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                    @for (item of universalQueue(); track item.disbursement_id) {
+                      <div
+                        class="p-3.5 hover:bg-slate-50 cursor-pointer transition"
+                        [ngClass]="{
+                          'bg-amber-50/70 ring-1 ring-inset ring-amber-300':
+                            univDisbursementId() === item.disbursement_id
+                        }"
+                        (click)="selectUniversalItem(item)"
+                      >
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                          <div class="space-y-1">
+                            <div class="flex items-center gap-2">
+                              <span class="font-mono text-xs font-bold text-slate-800">
+                                {{ item.operation_code }}
+                              </span>
+                              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
+                                {{ item.dest_currency }} · {{ getDisbursementStatusLabel(item.status) }}
+                              </span>
+                              @if (item.all_payments_confirmed) {
+                                <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+                                  ✅ Confirmado
+                                </span>
+                              } @else {
+                                <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 text-rose-800">
+                                  ⏳ Sin confirmar
+                                </span>
+                              }
+                            </div>
+                            <p class="text-xs text-slate-600">
+                              Origen: {{ item.origin_accounts_summary }}
+                            </p>
+                          </div>
+                          <div class="text-right font-mono text-xs">
+                            <div class="font-bold text-slate-900">
+                              Pendiente: {{ item.pending_amount_dest | number: '1.2-4' }} {{ item.dest_currency }}
+                            </div>
+                            <div class="text-slate-500">
+                              Solicitado: {{ item.requested_amount_dest | number: '1.2-4' }} {{ item.dest_currency }}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+
+              <div class="lg:col-span-5 bg-slate-50 rounded-xl border border-slate-200 p-5 space-y-4 h-fit">
+                <h3 class="text-base font-semibold text-slate-800">Ejecutor Universal de Salida</h3>
+
+                @if (selectedUniversalItem(); as sel) {
+                  <div class="p-3 rounded-lg bg-white border border-slate-200 text-xs space-y-1">
+                    <div class="font-bold text-slate-800">
+                      {{ sel.operation_code }} → {{ sel.dest_currency }}
+                    </div>
+                    <div class="text-slate-600">Origen: {{ sel.origin_accounts_summary }}</div>
+                    <div class="text-amber-800 font-semibold font-mono">
+                      Pendiente por entregar: {{ sel.pending_amount_dest | number: '1.2-4' }} {{ sel.dest_currency }}
+                    </div>
+                  </div>
+
+                  <form (ngSubmit)="submitUniversalExecution()" class="space-y-3">
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1">
+                        Cuenta Real Pagadora (ej. USDT Adolfo o cuenta local)
+                      </label>
+                      <select
+                        [ngModel]="univOwnerAccountId()"
+                        (ngModelChange)="onUnivAccountChange($event)"
+                        name="univOwnerAccountId"
+                        required
+                        class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                      >
+                        <option value="">Seleccionar cuenta pagadora...</option>
+                        @for (oa of activeOwnerAccounts(); track oa.id) {
+                          <option [value]="oa.id">
+                            {{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})
+                          </option>
+                        }
+                      </select>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">
+                          Monto Debitado ({{ univPaidCurrency() || 'Moneda' }})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.00000001"
+                          min="0.00000001"
+                          [ngModel]="univDebitedAmount()"
+                          (ngModelChange)="univDebitedAmount.set(+$event)"
+                          name="univDebitedAmount"
+                          required
+                          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">
+                          Monto Entregado ({{ sel.dest_currency }})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.0001"
+                          min="0.0001"
+                          [ngModel]="univDeliveredAmount()"
+                          (ngModelChange)="univDeliveredAmount.set(+$event)"
+                          name="univDeliveredAmount"
+                          required
+                          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    @if (univEffectiveRatePreview(); as effRate) {
+                      <div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex justify-between">
+                        <span>Tasa efectiva en vivo (vista previa):</span>
+                        <strong class="font-mono">{{ effRate | number: '1.2-8' }}</strong>
+                      </div>
+                    }
+
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Fecha Ejecución</label>
+                        <input
+                          type="date"
+                          [ngModel]="univExecutionDate()"
+                          (ngModelChange)="univExecutionDate.set($event)"
+                          name="univExecutionDate"
+                          required
+                          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Referencia / Hash</label>
+                        <input
+                          type="text"
+                          [ngModel]="univBankRef()"
+                          (ngModelChange)="univBankRef.set($event)"
+                          name="univBankRef"
+                          placeholder="Ref bancaria o TxID"
+                          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Comisión Explícita</label>
+                        <input
+                          type="number"
+                          step="0.00000001"
+                          min="0"
+                          [ngModel]="univFeeAmount()"
+                          (ngModelChange)="univFeeAmount.set(+$event)"
+                          name="univFeeAmount"
+                          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Moneda Comisión</label>
+                        <input
+                          type="text"
+                          [ngModel]="univFeeCurrency()"
+                          (ngModelChange)="univFeeCurrency.set($event)"
+                          name="univFeeCurrency"
+                          placeholder="Ej. USDT o COP"
+                          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    @if (!sel.all_payments_confirmed) {
+                      <div class="p-3 rounded-lg bg-rose-50 border border-rose-200 space-y-2 text-xs">
+                        <label class="flex items-center gap-2 font-semibold text-rose-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            [ngModel]="univOverrideUnverified()"
+                            (ngModelChange)="univOverrideUnverified.set($event)"
+                            name="univOverrideUnverified"
+                          />
+                          <span>Autorizar pago sin confirmación ✅</span>
+                        </label>
+                        @if (univOverrideUnverified()) {
+                          <input
+                            type="text"
+                            [ngModel]="univOverrideReason()"
+                            (ngModelChange)="univOverrideReason.set($event)"
+                            name="univOverrideReason"
+                            placeholder="Motivo obligatorio para pagar sin confirmación"
+                            class="w-full rounded border border-rose-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        }
+                      </div>
+                    }
+
+                    <div class="p-3 rounded-lg bg-slate-100 border border-slate-200 space-y-2 text-xs">
+                      <label class="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          [ngModel]="univAllowOverdraft()"
+                          (ngModelChange)="univAllowOverdraft.set($event)"
+                          name="univAllowOverdraft"
+                        />
+                        <span>Autorizar sobregiro temporal</span>
+                      </label>
+                      @if (univAllowOverdraft()) {
+                        <input
+                          type="text"
+                          [ngModel]="univOverdraftReason()"
+                          (ngModelChange)="univOverdraftReason.set($event)"
+                          name="univOverdraftReason"
+                          placeholder="Motivo obligatorio de sobregiro"
+                          class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      }
+                    </div>
+
+                    <button
+                      type="submit"
+                      [disabled]="saving()"
+                      class="w-full py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold transition disabled:opacity-50"
+                    >
+                      {{ saving() ? 'Ejecutando...' : 'Ejecutar Salida' }}
+                    </button>
+                  </form>
+                } @else {
+                  <p class="text-xs text-slate-500">
+                    Selecciona una salida de la cola izquierda para ejecutarla desde cualquier cuenta real.
+                  </p>
+                }
+              </div>
+            </div>
+          } @else if (activeTab() === 'integral') {
+            <div class="space-y-5">
+              <div>
+                <h3 class="text-base font-semibold text-slate-800">
+                  Asistente de Corrección Integral (Sin Borrado de Historial)
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Corrige pagos recibidos, salidas solicitadas o ejecuciones físicas generando contra-asientos y trazabilidad completa.
+                </p>
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  (click)="integralMode.set('payment')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition"
+                  [ngClass]="
+                    integralMode() === 'payment'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  "
+                >
+                  Corregir Pago Recibido
+                </button>
+                <button
+                  type="button"
+                  (click)="integralMode.set('disbursement')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition"
+                  [ngClass]="
+                    integralMode() === 'disbursement'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  "
+                >
+                  Corregir Salida Solicitada
+                </button>
+                <button
+                  type="button"
+                  (click)="integralMode.set('execution')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition"
+                  [ngClass]="
+                    integralMode() === 'execution'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-300'
+                  "
+                >
+                  Corregir Ejecución Física
+                </button>
+              </div>
+
+              @if (integralMode() === 'payment') {
+                <form (ngSubmit)="submitIntegralPayment()" class="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Pago a Corregir</label>
+                    <select
+                      [ngModel]="intPayId()"
+                      (ngModelChange)="onSelectIntegralPayment($event)"
+                      name="intPayId"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">Seleccionar pago...</option>
+                      @for (p of allActivePayments(); track p.payment_id) {
+                        <option [value]="p.payment_id">
+                          {{ p.operation_code }} · {{ p.amount_received }} {{ p.currency_code }} ({{ p.voucher_reference || 'Sin ref' }})
+                        </option>
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nuevo Monto Recibido</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="0.0001"
+                      [ngModel]="intPayAmount()"
+                      (ngModelChange)="intPayAmount.set(+$event)"
+                      name="intPayAmount"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nueva Cuenta Receptora</label>
+                    <select
+                      [ngModel]="intPayOwnerId()"
+                      (ngModelChange)="intPayOwnerId.set($event)"
+                      name="intPayOwnerId"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">Sin cuenta asignada</option>
+                      @for (oa of activeOwnerAccounts(); track oa.id) {
+                        <option [value]="oa.id">{{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})</option>
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nueva Referencia</label>
+                    <input
+                      type="text"
+                      [ngModel]="intPayRef()"
+                      (ngModelChange)="intPayRef.set($event)"
+                      name="intPayRef"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div class="md:col-span-2">
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Motivo obligatorio *</label>
+                    <input
+                      type="text"
+                      [ngModel]="intReason()"
+                      (ngModelChange)="intReason.set($event)"
+                      name="intReasonPay"
+                      required
+                      placeholder="Ej. Corrección de monto según comprobante"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div class="md:col-span-3 flex justify-end">
+                    <button
+                      type="submit"
+                      [disabled]="saving()"
+                      class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {{ saving() ? 'Aplicando...' : 'Aplicar Corrección Integral de Pago' }}
+                    </button>
+                  </div>
+                </form>
+              } @else if (integralMode() === 'disbursement') {
+                <form (ngSubmit)="submitIntegralDisbursement()" class="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Salida a Corregir</label>
+                    <select
+                      [ngModel]="intDisbId()"
+                      (ngModelChange)="onSelectIntegralDisbursement($event)"
+                      name="intDisbId"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">Seleccionar salida...</option>
+                      @for (d of universalQueue(); track d.disbursement_id) {
+                        <option [value]="d.disbursement_id">
+                          {{ d.operation_code }} · {{ d.requested_amount_dest }} {{ d.dest_currency }}
+                        </option>
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nuevo Monto Solicitado</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="0.0001"
+                      [ngModel]="intDisbAmount()"
+                      (ngModelChange)="intDisbAmount.set(+$event)"
+                      name="intDisbAmount"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nueva Tasa Comercial</label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      min="0"
+                      [ngModel]="intDisbRate()"
+                      (ngModelChange)="intDisbRate.set(+$event)"
+                      name="intDisbRate"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div class="md:col-span-3">
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Motivo obligatorio *</label>
+                    <input
+                      type="text"
+                      [ngModel]="intReason()"
+                      (ngModelChange)="intReason.set($event)"
+                      name="intReasonDisb"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div class="md:col-span-3 flex justify-end">
+                    <button
+                      type="submit"
+                      [disabled]="saving()"
+                      class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {{ saving() ? 'Aplicando...' : 'Aplicar Corrección Integral de Salida' }}
+                    </button>
+                  </div>
+                </form>
+              } @else {
+                <form (ngSubmit)="submitIntegralExecution()" class="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Ejecución a Corregir</label>
+                    <select
+                      [ngModel]="intExecId()"
+                      (ngModelChange)="onSelectIntegralExecution($event)"
+                      name="intExecId"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">Seleccionar ejecución...</option>
+                      @for (ex of recentExecutions(); track ex.id) {
+                        <option [value]="ex.id">
+                          {{ ex.execution_date }} · Debitado: {{ ex.debited_amount }} {{ ex.paid_from_currency }} → Entregado: {{ ex.delivered_amount }} {{ ex.delivered_currency }}
+                        </option>
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nuevo Monto Debitado</label>
+                    <input
+                      type="number"
+                      step="0.00000001"
+                      min="0.00000001"
+                      [ngModel]="intExecDebited()"
+                      (ngModelChange)="intExecDebited.set(+$event)"
+                      name="intExecDebited"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nuevo Monto Entregado</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="0.0001"
+                      [ngModel]="intExecDelivered()"
+                      (ngModelChange)="intExecDelivered.set(+$event)"
+                      name="intExecDelivered"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nueva Cuenta Pagadora</label>
+                    <select
+                      [ngModel]="intExecOwnerId()"
+                      (ngModelChange)="intExecOwnerId.set($event)"
+                      name="intExecOwnerId"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    >
+                      <option value="">Sin cuenta</option>
+                      @for (oa of activeOwnerAccounts(); track oa.id) {
+                        <option [value]="oa.id">{{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})</option>
+                      }
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Nueva Comisión</label>
+                    <input
+                      type="number"
+                      step="0.00000001"
+                      min="0"
+                      [ngModel]="intExecFee()"
+                      (ngModelChange)="intExecFee.set(+$event)"
+                      name="intExecFee"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Motivo obligatorio *</label>
+                    <input
+                      type="text"
+                      [ngModel]="intReason()"
+                      (ngModelChange)="intReason.set($event)"
+                      name="intReasonExec"
+                      required
+                      class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div class="md:col-span-3 flex justify-end">
+                    <button
+                      type="submit"
+                      [disabled]="saving()"
+                      class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {{ saving() ? 'Aplicando...' : 'Aplicar Corrección Integral de Ejecución' }}
+                    </button>
+                  </div>
+                </form>
+              }
+            </div>
           }
         </div>
       </div>
@@ -1381,26 +2050,57 @@ interface NonVesOrderQueueItem {
                 name="editCategory"
                 class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
               >
-                <option value="ORDEN_CLIENTE">Orden de Cliente</option>
-                <option value="PAGO_PROVEEDOR">Pago a Proveedor</option>
-                <option value="COMPRA_DIVISA">Compra de Divisa / P2P</option>
-                <option value="GASTO_OPERATIVO">Gasto Operativo</option>
-                <option value="AJUSTE_CAJA">Ajuste de Caja</option>
-                <option value="RETIRO_SOCIO">Retiro de Socio</option>
-                <option value="APORTE_SOCIO">Aporte de Socio</option>
+                @for (cat of validCashCategories; track cat) {
+                  <option [value]="cat">{{ getCashCategoryLabel(cat) }}</option>
+                }
               </select>
             </div>
 
-            <div>
-              <label class="block text-xs font-medium text-slate-700 mb-1">Notas</label>
-              <input
-                type="text"
-                [ngModel]="editNotes()"
-                (ngModelChange)="editNotes.set($event)"
-                name="editNotes"
-                placeholder="Observaciones opcionales"
-                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
-              />
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Empleado (Opcional)</label>
+                <input
+                  type="text"
+                  [ngModel]="editEmployeeName()"
+                  (ngModelChange)="editEmployeeName.set($event)"
+                  name="editEmployeeName"
+                  placeholder="Ej. Gleidy, José, Robert"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">Notas</label>
+                <input
+                  type="text"
+                  [ngModel]="editNotes()"
+                  (ngModelChange)="editNotes.set($event)"
+                  name="editNotes"
+                  placeholder="Observaciones opcionales"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <label class="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  [ngModel]="editAllowOverdraft()"
+                  (ngModelChange)="editAllowOverdraft.set($event)"
+                  name="editAllowOverdraft"
+                />
+                <span>Autorizar sobregiro temporal si aplica</span>
+              </label>
+              @if (editAllowOverdraft()) {
+                <input
+                  type="text"
+                  [ngModel]="editOverdraftReason()"
+                  (ngModelChange)="editOverdraftReason.set($event)"
+                  name="editOverdraftReason"
+                  placeholder="Motivo obligatorio de sobregiro"
+                  class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              }
             </div>
 
             <div>
@@ -1418,22 +2118,32 @@ interface NonVesOrderQueueItem {
               ></textarea>
             </div>
 
-            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
-                (click)="closeEditModal()"
+                (click)="reverseEditedEntry()"
                 [disabled]="editSaving()"
-                class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50 transition disabled:opacity-50"
+                class="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition disabled:opacity-50"
               >
-                Cancelar
+                Reversar Movimiento
               </button>
-              <button
-                type="submit"
-                [disabled]="editSaving()"
-                class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold transition disabled:opacity-50"
-              >
-                {{ editSaving() ? 'Guardando...' : 'Guardar Cambios' }}
-              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  (click)="closeEditModal()"
+                  [disabled]="editSaving()"
+                  class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50 transition disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  [disabled]="editSaving()"
+                  class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold transition disabled:opacity-50"
+                >
+                  {{ editSaving() ? 'Guardando...' : 'Aplicar Corrección Integral' }}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -1449,9 +2159,11 @@ export class CajaComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
+  readonly getDisbursementStatusLabel = getDisbursementStatusLabel;
   readonly getCashCategoryLabel = getCashCategoryLabel;
   readonly getCashEntryTypeLabel = getCashEntryTypeLabel;
   readonly formatShortDate = formatShortDateTime;
+  readonly validCashCategories = VALID_CASH_LEDGER_CATEGORIES;
   readonly remittanceForm = viewChild(RemittanceOrderFormComponent);
 
   readonly activeTab = signal<ControlTab>('entry');
@@ -1481,11 +2193,66 @@ export class CajaComponent implements OnInit {
   readonly editOwnerAccountId = signal<string>('');
   readonly editVoucherDate = signal<string>('');
   readonly editProcessedDate = signal<string>('');
-  readonly editCategory = signal<string>('AJUSTE_CAJA');
+  readonly editCategory = signal<CashCategory>('AJUSTE');
+  readonly editEmployeeName = signal<string>('');
   readonly editNotes = signal<string>('');
   readonly editReason = signal<string>('');
+  readonly editAllowOverdraft = signal<boolean>(false);
+  readonly editOverdraftReason = signal<string>('');
   readonly editSaving = signal(false);
   readonly editError = signal('');
+
+  // Nuevas bandejas: Confirmación ✅, Ejecutor Universal, Corrección Integral
+  readonly allActivePayments = signal<PaymentBalanceView[]>([]);
+  readonly universalQueue = signal<DisbursementQueueItem[]>([]);
+  readonly recentExecutions = signal<DisbursementExecution[]>([]);
+
+  readonly pendingVerificationPayments = computed(() =>
+    this.allActivePayments().filter((p) => p.verification_status === 'PENDING_VERIFICATION')
+  );
+
+  readonly univDisbursementId = signal<string | null>(null);
+  readonly univOwnerAccountId = signal<string>('');
+  readonly univPaidCurrency = signal<string>('');
+  readonly univDebitedAmount = signal<number>(0);
+  readonly univDeliveredAmount = signal<number>(0);
+  readonly univExecutionDate = signal<string>(getTodayIsoDate());
+  readonly univBankRef = signal<string>('');
+  readonly univFeeAmount = signal<number>(0);
+  readonly univFeeCurrency = signal<string>('');
+  readonly univOverrideUnverified = signal<boolean>(false);
+  readonly univOverrideReason = signal<string>('');
+  readonly univAllowOverdraft = signal<boolean>(false);
+  readonly univOverdraftReason = signal<string>('');
+
+  readonly selectedUniversalItem = computed(() => {
+    const id = this.univDisbursementId();
+    return id ? this.universalQueue().find((q) => q.disbursement_id === id) ?? null : null;
+  });
+
+  readonly univEffectiveRatePreview = computed(() => {
+    const deb = Number(this.univDebitedAmount());
+    const del = Number(this.univDeliveredAmount());
+    if (!Number.isFinite(deb) || !Number.isFinite(del) || deb <= 0 || del <= 0) {
+      return null;
+    }
+    return roundToDecimals(del / deb, 8);
+  });
+
+  readonly integralMode = signal<'payment' | 'disbursement' | 'execution'>('payment');
+  readonly intPayId = signal<string>('');
+  readonly intPayAmount = signal<number>(0);
+  readonly intPayOwnerId = signal<string>('');
+  readonly intPayRef = signal<string>('');
+  readonly intDisbId = signal<string>('');
+  readonly intDisbAmount = signal<number>(0);
+  readonly intDisbRate = signal<number>(1);
+  readonly intExecId = signal<string>('');
+  readonly intExecOwnerId = signal<string>('');
+  readonly intExecDebited = signal<number>(0);
+  readonly intExecDelivered = signal<number>(0);
+  readonly intExecFee = signal<number>(0);
+  readonly intReason = signal<string>('');
 
   // Tab 1: Ingreso / Egreso Caja
   readonly entryDate = signal(getTodayIsoDate());
@@ -1903,6 +2670,9 @@ export class CajaComponent implements OnInit {
       ratesRes,
       ordersRes,
       receivablesRes,
+      payBalRes,
+      univQueueRes,
+      execRes,
     ] = await Promise.all([
       this.supabase.getBinanceAccounts(),
       this.supabase.getOwnerAccounts(),
@@ -1923,7 +2693,14 @@ export class CajaComponent implements OnInit {
         destinationAccount: 'VES',
         limit: 100,
       }),
+      this.supabase.getPaymentBalances({ onlyActive: true, limit: 150 }),
+      this.supabase.getDisbursementQueue({ onlyPending: true, limit: 150 }),
+      this.supabase.getDisbursementExecutions(80),
     ]);
+
+    this.allActivePayments.set(payBalRes.data ?? []);
+    this.universalQueue.set(univQueueRes.data ?? []);
+    this.recentExecutions.set(execRes.data ?? []);
 
     this.loading.set(false);
 
@@ -2049,7 +2826,7 @@ export class CajaComponent implements OnInit {
 
     if (error || !data) {
       this.errorMessage.set(
-        error?.message ?? 'No se pudo registrar la orden ATC mediante register_control_remittance.'
+        error?.message ?? 'No se pudo registrar el envío ATC.'
       );
       return;
     }
@@ -2067,7 +2844,7 @@ export class CajaComponent implements OnInit {
     this.selectedControlReceivableId.set(order.id);
     this.receivableCollectionDate.set(getTodayIsoDate());
     this.receivableVoucherDate.set(getTodayIsoDate());
-    this.receivableCollectionCutoff.set(getTodayIsoDate());
+    this.receivableCollectionCutoff.set(getCurrentCutoffPeriod());
     this.receivableOwnerAccountId.set('');
     this.receivableCollectionNotes.set('');
     this.errorMessage.set('');
@@ -2362,14 +3139,41 @@ export class CajaComponent implements OnInit {
     this.editVoucherDate.set(entry.voucher_date ?? entry.operation_date ?? '');
     this.editProcessedDate.set(entry.processed_date ?? entry.operation_date ?? '');
     this.editCategory.set(entry.category ?? 'AJUSTE');
+    this.editEmployeeName.set(entry.employee_name ?? '');
     this.editNotes.set(entry.notes ?? '');
     this.editReason.set('');
+    this.editAllowOverdraft.set(false);
+    this.editOverdraftReason.set('');
     this.editError.set('');
   }
 
   closeEditModal(): void {
     this.editingEntry.set(null);
     this.editError.set('');
+  }
+
+  async reverseEditedEntry(): Promise<void> {
+    const entry = this.editingEntry();
+    if (!entry) return;
+    const reason = this.editReason().trim();
+    if (!reason) {
+      this.editError.set('El motivo es obligatorio para reversar un movimiento.');
+      return;
+    }
+    this.editSaving.set(true);
+    this.editError.set('');
+    const { data, error } = await this.supabase.reverseCashLedgerEntryIntegral({
+      p_entry_id: entry.id,
+      p_reason: reason,
+    });
+    this.editSaving.set(false);
+    if (error || !data) {
+      this.editError.set(error?.message || 'No se pudo reversar el movimiento.');
+      return;
+    }
+    this.editingEntry.set(null);
+    this.successMessage.set('Movimiento reversado integralmente con contra-asiento auditado.');
+    await this.loadAll();
   }
 
   async saveEditedEntry(): Promise<void> {
@@ -2390,39 +3194,240 @@ export class CajaComponent implements OnInit {
       return;
     }
 
+    if (this.editAllowOverdraft() && !this.editOverdraftReason().trim()) {
+      this.editError.set('El motivo de sobregiro es obligatorio.');
+      return;
+    }
+
     this.editSaving.set(true);
     this.editError.set('');
 
     try {
       const ownerId = this.editOwnerAccountId().trim();
-      const { data, error } = await this.supabase.updateCashLedgerEntryFull({
+      const { data, error } = await this.supabase.correctCashLedgerEntryIntegral({
         p_entry_id: entry.id,
-        p_amount: amount,
-        p_owner_account_id: ownerId || null,
-        p_clear_owner_account: !ownerId,
-        p_voucher_date: this.editVoucherDate().trim() || null,
-        p_processed_date: this.editProcessedDate().trim() || null,
-        p_category: this.editCategory().trim() || null,
-        p_notes: this.editNotes().trim() || null,
-        p_reason: reason || 'Corrección por Control/Admin',
+        p_new_amount: amount,
+        p_new_category: this.editCategory(),
+        p_new_owner_account_id: ownerId || null,
+        p_new_employee_name: this.editEmployeeName().trim() || null,
+        p_new_frozen_usdt_rate: entry.frozen_usdt_rate ?? null,
+        p_new_notes: this.editNotes().trim() || null,
+        p_reason: reason,
+        p_allow_overdraft: this.editAllowOverdraft(),
+        p_overdraft_reason: this.editAllowOverdraft() ? this.editOverdraftReason().trim() : null,
       });
 
       if (error) {
-        this.editError.set(error.message || 'No se pudo actualizar el movimiento.');
+        this.editError.set(error.message || 'No se pudo corregir el movimiento.');
         return;
       }
       if (!data) {
-        this.editError.set('No se confirmó la actualización del movimiento.');
+        this.editError.set('No se confirmó la corrección integral del movimiento.');
         return;
       }
 
       this.editingEntry.set(null);
-      this.successMessage.set('Movimiento de caja actualizado y auditado correctamente.');
+      this.successMessage.set('Movimiento de caja corregido integralmente y auditado.');
       await this.loadAll();
     } catch (error: unknown) {
-      this.editError.set(error instanceof Error ? error.message : 'Error desconocido al actualizar el movimiento.');
+      this.editError.set(error instanceof Error ? error.message : 'Error desconocido al corregir el movimiento.');
     } finally {
       this.editSaving.set(false);
     }
+  }
+
+  async confirmBankPayment(pay: PaymentBalanceView): Promise<void> {
+    this.saving.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const { data, error } = await this.supabase.confirmOperationPayment({
+      p_payment_id: pay.payment_id,
+      p_notes: `Confirmación bancaria ✅ desde Caja (${pay.operation_code})`,
+    });
+    this.saving.set(false);
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo confirmar el pago.');
+      return;
+    }
+    this.successMessage.set(`Pago de ${pay.amount_received} ${pay.currency_code} confirmado (✅).`);
+    await this.loadAll();
+  }
+
+  selectUniversalItem(item: DisbursementQueueItem): void {
+    this.univDisbursementId.set(item.disbursement_id);
+    this.univDeliveredAmount.set(Number(item.pending_amount_dest));
+    this.univDebitedAmount.set(Number(item.pending_amount_dest));
+    this.univOwnerAccountId.set('');
+    this.univPaidCurrency.set('');
+    this.univBankRef.set('');
+    this.univFeeAmount.set(0);
+    this.univFeeCurrency.set('');
+    this.univOverrideUnverified.set(false);
+    this.univOverrideReason.set('');
+    this.univAllowOverdraft.set(false);
+    this.univOverdraftReason.set('');
+  }
+
+  onUnivAccountChange(ownerAccountId: string): void {
+    this.univOwnerAccountId.set(ownerAccountId);
+    const oa = this.ownerAccountMap().get(ownerAccountId);
+    this.univPaidCurrency.set(oa ? oa.account_code : '');
+    if (oa && !this.univFeeCurrency()) {
+      this.univFeeCurrency.set(oa.account_code);
+    }
+  }
+
+  async submitUniversalExecution(): Promise<void> {
+    const sel = this.selectedUniversalItem();
+    if (!sel) {
+      this.errorMessage.set('Selecciona una salida de la cola.');
+      return;
+    }
+    const ownerId = this.univOwnerAccountId();
+    const paidCurr = this.univPaidCurrency();
+    if (!ownerId || !paidCurr) {
+      this.errorMessage.set('Selecciona la cuenta real pagadora.');
+      return;
+    }
+    if (!sel.all_payments_confirmed && (!this.univOverrideUnverified() || !this.univOverrideReason().trim())) {
+      this.errorMessage.set('El pago origen está pendiente de confirmar (⏳). Marca la autorización y escribe el motivo.');
+      return;
+    }
+    if (this.univAllowOverdraft() && !this.univOverdraftReason().trim()) {
+      this.errorMessage.set('Indica el motivo obligatorio para autorizar el sobregiro temporal.');
+      return;
+    }
+    this.saving.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const fee = Number(this.univFeeAmount()) || 0;
+    const { data, error } = await this.supabase.executeDisbursement({
+      p_disbursement_id: sel.disbursement_id,
+      p_paid_from_currency: paidCurr,
+      p_paid_from_owner_account_id: ownerId,
+      p_debited_amount: Number(this.univDebitedAmount()),
+      p_delivered_amount: Number(this.univDeliveredAmount()),
+      p_execution_date: this.univExecutionDate(),
+      p_bank_or_blockchain_ref: this.univBankRef().trim() || null,
+      p_fee_amount: fee,
+      p_fee_currency: fee > 0 ? (this.univFeeCurrency().trim() || paidCurr) : null,
+      p_override_unverified: this.univOverrideUnverified(),
+      p_override_reason: this.univOverrideUnverified() ? this.univOverrideReason().trim() : null,
+      p_allow_overdraft: this.univAllowOverdraft(),
+      p_overdraft_reason: this.univAllowOverdraft() ? this.univOverdraftReason().trim() : null,
+      p_idempotency_key: generateIdempotencyKey(),
+    });
+    this.saving.set(false);
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo ejecutar la salida.');
+      return;
+    }
+    this.successMessage.set(
+      `Ejecución registrada: debitado ${data.debited_amount} ${data.paid_from_currency} → entregado ${data.delivered_amount} ${data.delivered_currency}.`
+    );
+    this.univDisbursementId.set(null);
+    await this.loadAll();
+  }
+
+  onSelectIntegralPayment(paymentId: string): void {
+    this.intPayId.set(paymentId);
+    const p = this.allActivePayments().find((x) => x.payment_id === paymentId);
+    if (p) {
+      this.intPayAmount.set(Number(p.amount_received));
+      this.intPayOwnerId.set(p.owner_account_id ?? '');
+      this.intPayRef.set(p.voucher_reference ?? '');
+    }
+  }
+
+  onSelectIntegralDisbursement(disbId: string): void {
+    this.intDisbId.set(disbId);
+    const d = this.universalQueue().find((x) => x.disbursement_id === disbId);
+    if (d) {
+      this.intDisbAmount.set(Number(d.requested_amount_dest));
+      this.intDisbRate.set(Number(d.commercial_rate) || 1);
+    }
+  }
+
+  onSelectIntegralExecution(execId: string): void {
+    this.intExecId.set(execId);
+    const e = this.recentExecutions().find((x) => x.id === execId);
+    if (e) {
+      this.intExecOwnerId.set(e.paid_from_owner_account_id ?? '');
+      this.intExecDebited.set(Number(e.debited_amount));
+      this.intExecDelivered.set(Number(e.delivered_amount));
+      this.intExecFee.set(Number(e.fee_amount) || 0);
+    }
+  }
+
+  async submitIntegralPayment(): Promise<void> {
+    if (!this.intPayId() || !this.intReason().trim()) {
+      this.errorMessage.set('Selecciona el pago e indica el motivo obligatorio.');
+      return;
+    }
+    this.saving.set(true);
+    this.errorMessage.set('');
+    const { data, error } = await this.supabase.correctOperationPaymentIntegral({
+      p_payment_id: this.intPayId(),
+      p_new_amount_received: Number(this.intPayAmount()),
+      p_new_owner_account_id: this.intPayOwnerId() || null,
+      p_new_voucher_reference: this.intPayRef().trim() || null,
+      p_reason: this.intReason().trim(),
+    });
+    this.saving.set(false);
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo corregir el pago.');
+      return;
+    }
+    this.successMessage.set('Pago corregido integralmente y auditado.');
+    this.intReason.set('');
+    await this.loadAll();
+  }
+
+  async submitIntegralDisbursement(): Promise<void> {
+    if (!this.intDisbId() || !this.intReason().trim()) {
+      this.errorMessage.set('Selecciona la salida e indica el motivo obligatorio.');
+      return;
+    }
+    this.saving.set(true);
+    this.errorMessage.set('');
+    const { data, error } = await this.supabase.correctOperationDisbursementIntegral({
+      p_disbursement_id: this.intDisbId(),
+      p_new_requested_amount_dest: Number(this.intDisbAmount()),
+      p_new_commercial_rate: Number(this.intDisbRate()),
+      p_reason: this.intReason().trim(),
+    });
+    this.saving.set(false);
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo corregir la salida.');
+      return;
+    }
+    this.successMessage.set('Salida corregida integralmente y auditada.');
+    this.intReason.set('');
+    await this.loadAll();
+  }
+
+  async submitIntegralExecution(): Promise<void> {
+    if (!this.intExecId() || !this.intReason().trim()) {
+      this.errorMessage.set('Selecciona la ejecución e indica el motivo obligatorio.');
+      return;
+    }
+    this.saving.set(true);
+    this.errorMessage.set('');
+    const { data, error } = await this.supabase.correctDisbursementExecutionIntegral({
+      p_execution_id: this.intExecId(),
+      p_new_paid_from_owner_account_id: this.intExecOwnerId() || null,
+      p_new_debited_amount: Number(this.intExecDebited()),
+      p_new_delivered_amount: Number(this.intExecDelivered()),
+      p_new_fee_amount: Number(this.intExecFee()) || 0,
+      p_reason: this.intReason().trim(),
+    });
+    this.saving.set(false);
+    if (error || !data) {
+      this.errorMessage.set(error?.message ?? 'No se pudo corregir la ejecución.');
+      return;
+    }
+    this.successMessage.set('Ejecución física corregida integralmente y auditada.');
+    this.intReason.set('');
+    await this.loadAll();
   }
 }

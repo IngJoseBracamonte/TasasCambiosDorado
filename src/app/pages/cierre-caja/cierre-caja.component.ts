@@ -10,6 +10,7 @@ import {
   getCurrentCutoffPeriod,
   getTodayIsoDate,
   OwnerAccountBalance,
+  OwnerAccountOpeningHistory,
   UnassignedAccountSummary,
 } from '../../models/accounting.models';
 import { ExcelExportService } from '../../services/excel-export.service';
@@ -645,6 +646,143 @@ import { SupabaseService } from '../../services/supabase.service';
           }
         </section>
       </div>
+
+      <!-- Modal de Corrección Formal de Balance Inicial -->
+      @if (editingOpeningAccount(); as targetAcc) {
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <h3 class="text-lg font-bold text-slate-800">Corregir Balance Inicial</h3>
+                <p class="text-xs text-slate-500">
+                  {{ targetAcc.account_name }} ({{ targetAcc.owner_name }} — {{ targetAcc.account_code }})
+                </p>
+              </div>
+              <button
+                type="button"
+                (click)="closeOpeningBalanceModal()"
+                class="text-slate-400 hover:text-slate-600 text-lg leading-none"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs flex justify-between">
+              <span class="text-slate-600">Balance inicial actual:</span>
+              <span class="font-mono font-semibold text-slate-800">
+                {{ targetAcc.opening_balance | number: '1.2-8' }} {{ targetAcc.account_code }}
+              </span>
+            </div>
+
+            <form (ngSubmit)="submitOpeningBalanceCorrection()" class="space-y-4">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">
+                  Nuevo Balance Inicial ({{ targetAcc.account_code }})
+                </label>
+                <input
+                  type="number"
+                  step="0.00000001"
+                  [ngModel]="editOpeningNewBalance()"
+                  (ngModelChange)="editOpeningNewBalance.set(+$event)"
+                  name="editOpeningNewBalance"
+                  required
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">
+                  Motivo obligatorio de corrección <span class="text-red-600">*</span>
+                </label>
+                <textarea
+                  rows="2"
+                  required
+                  [ngModel]="editOpeningReason()"
+                  (ngModelChange)="editOpeningReason.set($event)"
+                  name="editOpeningReason"
+                  placeholder="Ej. Ajuste por conciliación bancaria de apertura"
+                  class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                ></textarea>
+              </div>
+
+              <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  (click)="closeOpeningBalanceModal()"
+                  [disabled]="savingOpeningEdit()"
+                  class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  [disabled]="savingOpeningEdit()"
+                  class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-50"
+                >
+                  {{ savingOpeningEdit() ? 'Guardando...' : 'Guardar Corrección' }}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      }
+
+      <!-- SECCIÓN 5: Historial Formal de Ajustes de Apertura -->
+      <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 class="font-bold text-slate-800 text-lg">Historial Formal de Saldos de Apertura</h2>
+            <p class="text-xs text-slate-500">
+              Registro auditado de todas las correcciones realizadas sobre balances iniciales.
+            </p>
+          </div>
+          <span class="text-xs text-slate-500">{{ openingHistory().length }} registros</span>
+        </div>
+
+        @if (openingHistory().length === 0) {
+          <div class="p-6 text-center text-sm text-slate-500">
+            No se han registrado ajustes de balance inicial.
+          </div>
+        } @else {
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-slate-600 text-xs border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-3">Fecha</th>
+                  <th class="px-4 py-3">Cuenta</th>
+                  <th class="px-4 py-3 text-right">Anterior</th>
+                  <th class="px-4 py-3 text-right">Nuevo</th>
+                  <th class="px-4 py-3 text-right">Diferencia</th>
+                  <th class="px-4 py-3">Motivo</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (h of openingHistory(); track h.id) {
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
+                      {{ h.created_at | date: 'dd/MM/yyyy HH:mm' }}
+                    </td>
+                    <td class="px-4 py-3 text-xs font-semibold text-slate-800">
+                      {{ getAccountLabelById(h.owner_account_id) }}
+                    </td>
+                    <td class="px-4 py-3 text-right font-mono text-xs text-slate-600">
+                      {{ h.previous_balance | number: '1.2-4' }}
+                    </td>
+                    <td class="px-4 py-3 text-right font-mono text-xs font-semibold text-slate-800">
+                      {{ h.new_balance | number: '1.2-4' }}
+                    </td>
+                    <td class="px-4 py-3 text-right font-mono text-xs"
+                        [ngClass]="h.delta_amount >= 0 ? 'text-emerald-700' : 'text-rose-700'">
+                      {{ h.delta_amount > 0 ? '+' : '' }}{{ h.delta_amount | number: '1.2-4' }}
+                    </td>
+                    <td class="px-4 py-3 text-xs text-slate-700">{{ h.reason }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
     </div>
   `,
 })
@@ -658,6 +796,12 @@ export class CierreCajaComponent implements OnInit {
   readonly unassignedSummary = signal<UnassignedAccountSummary[]>([]);
   readonly dailySummary = signal<DailyCashClosingRow[]>([]);
   readonly closingHistory = signal<DailyCashClosingRecord[]>([]);
+  readonly openingHistory = signal<OwnerAccountOpeningHistory[]>([]);
+
+  readonly editingOpeningAccount = signal<OwnerAccountBalance | null>(null);
+  readonly editOpeningNewBalance = signal<number>(0);
+  readonly editOpeningReason = signal<string>('');
+  readonly savingOpeningEdit = signal<boolean>(false);
 
   readonly loading = signal(false);
   readonly loadingSummary = signal(false);
@@ -723,33 +867,54 @@ export class CierreCajaComponent implements OnInit {
     return role === 'admin' || role === 'operador_control';
   }
 
-  async editOpeningBalance(row: OwnerAccountBalance): Promise<void> {
-    const input = window.prompt(
-      `Modificar Balance Inicial de "${row.account_name}" (${row.owner_name} - ${row.account_code})\n\nBalance inicial actual: ${row.opening_balance}\nIngresa el nuevo balance inicial:`,
-      String(row.opening_balance)
-    );
-    if (input === null) {
-      return;
-    }
-    const parsed = Number(input.replace(',', '.').trim());
+  editOpeningBalance(row: OwnerAccountBalance): void {
+    this.editingOpeningAccount.set(row);
+    this.editOpeningNewBalance.set(Number(row.opening_balance));
+    this.editOpeningReason.set('');
+    this.errorMessage.set('');
+    this.successMessage.set('');
+  }
+
+  closeOpeningBalanceModal(): void {
+    this.editingOpeningAccount.set(null);
+  }
+
+  async submitOpeningBalanceCorrection(): Promise<void> {
+    const row = this.editingOpeningAccount();
+    if (!row) return;
+    const parsed = Number(this.editOpeningNewBalance());
     if (!Number.isFinite(parsed)) {
       this.errorMessage.set('El balance inicial ingresado no es un número válido.');
       return;
     }
-    this.errorMessage.set('');
-    this.successMessage.set('');
-    const { error } = await this.supabase.updateOwnerAccountOpeningBalance(
-      row.owner_account_id,
-      parsed
-    );
-    if (error) {
-      this.errorMessage.set(`Error al actualizar balance inicial: ${error.message}`);
+    const reason = this.editOpeningReason().trim();
+    if (!reason) {
+      this.errorMessage.set('El motivo de ajuste de apertura es obligatorio.');
       return;
     }
+    this.savingOpeningEdit.set(true);
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    const { error } = await this.supabase.correctOwnerAccountOpeningBalance({
+      p_owner_account_id: row.owner_account_id,
+      p_new_opening_balance: parsed,
+      p_reason: reason,
+    });
+    this.savingOpeningEdit.set(false);
+    if (error) {
+      this.errorMessage.set(`Error al corregir balance inicial: ${error.message}`);
+      return;
+    }
+    this.editingOpeningAccount.set(null);
     this.successMessage.set(
-      `Balance inicial de ${row.account_name} actualizado a ${parsed.toFixed(2)} ${row.account_code}.`
+      `Balance inicial de ${row.account_name} actualizado a ${parsed.toFixed(4)} ${row.account_code}.`
     );
     await this.loadAll();
+  }
+
+  getAccountLabelById(ownerAccountId: string): string {
+    const acc = this.accountBalances().find((a) => a.owner_account_id === ownerAccountId);
+    return acc ? `${acc.account_name} (${acc.owner_name} — ${acc.account_code})` : ownerAccountId.slice(0, 8);
   }
 
   exportClosingExcel(): void {
@@ -801,13 +966,15 @@ export class CierreCajaComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const [currenciesRes, balancesRes, unassignedRes, summaryRes, closingsRes] = await Promise.all([
-      this.supabase.getBinanceAccounts(),
-      this.supabase.getOwnerAccountsBalance(),
-      this.supabase.getUnassignedAccountSummary(),
-      this.supabase.getDailyCashClosingSummary(this.selectedSummaryDate()),
-      this.supabase.getDailyCashClosings(50),
-    ]);
+    const [currenciesRes, balancesRes, unassignedRes, summaryRes, closingsRes, openingRes] =
+      await Promise.all([
+        this.supabase.getBinanceAccounts(),
+        this.supabase.getOwnerAccountsBalance(),
+        this.supabase.getUnassignedAccountSummary(),
+        this.supabase.getDailyCashClosingSummary(this.selectedSummaryDate()),
+        this.supabase.getDailyCashClosings(50),
+        this.supabase.getOwnerAccountOpeningHistory(undefined, 100),
+      ]);
 
     this.loading.set(false);
 
@@ -828,6 +995,7 @@ export class CierreCajaComponent implements OnInit {
     this.unassignedSummary.set(unassignedRes.data ?? []);
     this.dailySummary.set(summaryRes.data ?? []);
     this.closingHistory.set(closingsRes.data ?? []);
+    this.openingHistory.set(openingRes.data ?? []);
 
     if (currencyList.length > 0) {
       if (!currencyList.some((c) => c.code === this.newAccountCode())) {

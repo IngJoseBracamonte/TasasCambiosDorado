@@ -47,6 +47,31 @@ import {
   RegisterControlReceivableCollectionResult,
   RemittanceOrder,
   UnassignedAccountSummary,
+  ClientOperation,
+  OperationPayment,
+  OperationDisbursement,
+  PaymentAllocation,
+  DisbursementExecution,
+  FinancialRevision,
+  OwnerAccountOpeningHistory,
+  PaymentBalanceView,
+  DisbursementQueueItem,
+  OperationProfitabilityView,
+  PaymentVerificationStatus,
+  CreateClientOperationDto,
+  CreateClientOperationResult,
+  AddOperationPaymentDto,
+  ConfirmOperationPaymentDto,
+  AddOperationDisbursementDto,
+  AllocatePaymentToDisbursementDto,
+  ExecuteDisbursementDto,
+  RegisterOperatingOutflowDto,
+  CorrectCashLedgerEntryIntegralDto,
+  ReverseCashLedgerEntryIntegralDto,
+  CorrectOperationPaymentIntegralDto,
+  CorrectOperationDisbursementIntegralDto,
+  CorrectDisbursementExecutionIntegralDto,
+  CorrectOwnerAccountOpeningBalanceDto,
 } from '../models/accounting.models';
 
 export interface QueryResult<T> {
@@ -73,6 +98,7 @@ export interface CashLedgerFilter {
   onlyStandalone?: boolean;
   orderIds?: string[];
   categories?: CashCategory[];
+  includeReversed?: boolean;
   limit?: number;
 }
 
@@ -293,12 +319,16 @@ export class SupabaseService {
     let query = this.supabase
       .from('cash_ledger')
       .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at, deleted_at, deleted_by, deleted_reason'
+        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at, deleted_at, deleted_by, deleted_reason, frozen_usdt_rate, frozen_usdt_amount, entry_status, reverses_entry_id, replaced_by_entry_id, revision_id, employee_name, idempotency_key, operation_id, payment_id, execution_id'
       )
       .is('deleted_at', null)
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(filters.limit ?? 200);
+
+    if (!filters.includeReversed) {
+      query = query.eq('entry_status', 'ACTIVE');
+    }
 
     if (filters.accountCode) {
       query = query.eq('account_code', filters.accountCode);
@@ -598,7 +628,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('v_order_profitability')
       .select(
-        'order_id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at'
+        'order_id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, origin_owner_account_id, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at'
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -623,7 +653,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('cutoffs')
       .select(
-        'id, name, start_date, end_date, status, closed_by, closed_at, reopened_by, reopened_at, notes, snapshot_orders_count, snapshot_volume_usdt, snapshot_gross_profit_usdt, snapshot_bank_fees_usdt, snapshot_net_profit_usdt, created_by, created_at'
+        'id, name, start_date, end_date, status, closed_by, closed_at, reopened_by, reopened_at, notes, snapshot_orders_count, snapshot_volume_usdt, snapshot_gross_profit_usdt, snapshot_bank_fees_usdt, snapshot_operating_expenses_usdt, snapshot_net_profit_usdt, created_by, created_at'
       )
       .order('start_date', { ascending: false })
       .order('created_at', { ascending: false });
@@ -650,7 +680,7 @@ export class SupabaseService {
         notes: dto.notes ?? null,
       })
       .select(
-        'id, name, start_date, end_date, status, closed_by, closed_at, reopened_by, reopened_at, notes, snapshot_orders_count, snapshot_volume_usdt, snapshot_gross_profit_usdt, snapshot_bank_fees_usdt, snapshot_net_profit_usdt, created_by, created_at'
+        'id, name, start_date, end_date, status, closed_by, closed_at, reopened_by, reopened_at, notes, snapshot_orders_count, snapshot_volume_usdt, snapshot_gross_profit_usdt, snapshot_bank_fees_usdt, snapshot_operating_expenses_usdt, snapshot_net_profit_usdt, created_by, created_at'
       )
       .single();
 
@@ -780,7 +810,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('v_audit_logs_humanized')
       .select(
-        'id, user_id, user_email, user_full_name, user_role, tabla, accion, reason, datos_anteriores, datos_nuevos, created_at'
+        'id, user_id, user_email, user_full_name, user_role, tabla, accion, reason, datos_anteriores, datos_nuevos, created_at, summary_humanized'
       )
       .order('created_at', { ascending: false })
       .limit(limit);
@@ -958,5 +988,338 @@ export class SupabaseService {
     });
 
     return { data: (data as number | null) ?? null, error };
+  }
+
+  // ============================================================================
+  // Núcleo Contable Multipago, Multisalida y Corrección Integral (Migración 15)
+  // ============================================================================
+
+  async getClientOperations(limit = 80): Promise<QueryResult<ClientOperation[]>> {
+    const { data, error } = await this.supabase
+      .from('client_operations')
+      .select(
+        'id, operation_code, operation_date, cutoff_period, cutoff_id, client_name, notes, status, reconciliation_status, legacy_order_id, idempotency_key, created_by, created_at'
+      )
+      .order('operation_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as ClientOperation[] | null) ?? null, error };
+  }
+
+  async getPaymentBalances(filters: {
+    verificationStatus?: PaymentVerificationStatus;
+    operationId?: string;
+    onlyActive?: boolean;
+    limit?: number;
+  } = {}): Promise<QueryResult<PaymentBalanceView[]>> {
+    let query = this.supabase
+      .from('v_payment_balances')
+      .select(
+        'payment_id, operation_id, operation_code, currency_code, owner_account_id, owner_account_name, owner_name, amount_received, accounting_usdt_rate, usdt_equivalent, verification_status, verified_by, verified_at, voucher_reference, payment_date, voucher_date, status, allocated_amount, allocated_usdt, available_amount, available_usdt'
+      )
+      .order('payment_date', { ascending: false })
+      .limit(filters.limit ?? 150);
+
+    if (filters.onlyActive !== false) {
+      query = query.eq('status', 'ACTIVE');
+    }
+    if (filters.verificationStatus) {
+      query = query.eq('verification_status', filters.verificationStatus);
+    }
+    if (filters.operationId) {
+      query = query.eq('operation_id', filters.operationId);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as PaymentBalanceView[] | null) ?? null, error };
+  }
+
+  async getDisbursementQueue(filters: {
+    destCurrency?: string;
+    onlyPending?: boolean;
+    limit?: number;
+  } = {}): Promise<QueryResult<DisbursementQueueItem[]>> {
+    let query = this.supabase
+      .from('v_disbursement_queue')
+      .select(
+        'disbursement_id, operation_id, operation_code, operation_date, client_name, dest_country, dest_currency, delivery_method, beneficiary_info, requested_amount_dest, commercial_quote_mode, commercial_rate, commercial_usdt_value, status, requested_at, completed_at, origin_accounts_summary, all_payments_confirmed, verification_badges, funded_usdt, executed_amount_dest, pending_amount_dest, executed_cost_usdt, executed_fee_usdt'
+      )
+      .order('operation_date', { ascending: false })
+      .order('requested_at', { ascending: false })
+      .limit(filters.limit ?? 150);
+
+    if (filters.destCurrency) {
+      query = query.eq('dest_currency', filters.destCurrency);
+    }
+    if (filters.onlyPending) {
+      query = query.in('status', ['PENDING', 'PARTIAL']);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as DisbursementQueueItem[] | null) ?? null, error };
+  }
+
+  async getDisbursementExecutions(limit = 100): Promise<QueryResult<DisbursementExecution[]>> {
+    const { data, error } = await this.supabase
+      .from('disbursement_executions')
+      .select(
+        'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, created_by, created_at'
+      )
+      .eq('status', 'ACTIVE')
+      .order('execution_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as DisbursementExecution[] | null) ?? null, error };
+  }
+
+  async getOperationProfitability(limit = 200): Promise<QueryResult<OperationProfitabilityView[]>> {
+    const { data, error } = await this.supabase
+      .from('v_operation_profitability')
+      .select(
+        'operation_id, operation_code, operation_date, cutoff_period, cutoff_id, client_name, status, reconciliation_status, legacy_order_id, received_usdt, allocated_usdt, unallocated_usdt, executed_cost_usdt, bank_fees_usdt, gross_profit_usdt, net_profit_usdt, net_margin_pct'
+      )
+      .order('operation_date', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as OperationProfitabilityView[] | null) ?? null, error };
+  }
+
+  async getFinancialRevisions(limit = 100): Promise<QueryResult<FinancialRevision[]>> {
+    const { data, error } = await this.supabase
+      .from('financial_revisions')
+      .select(
+        'id, revision_type, entity_table, entity_id, reason, before_snapshot, after_snapshot, balance_deltas, actor_id, created_at'
+      )
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    return { data: (data as FinancialRevision[] | null) ?? null, error };
+  }
+
+  async getOwnerAccountOpeningHistory(
+    ownerAccountId?: string,
+    limit = 100
+  ): Promise<QueryResult<OwnerAccountOpeningHistory[]>> {
+    let query = this.supabase
+      .from('owner_account_opening_history')
+      .select(
+        'id, owner_account_id, previous_balance, new_balance, delta_amount, reason, revision_id, changed_by, created_at'
+      )
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (ownerAccountId) {
+      query = query.eq('owner_account_id', ownerAccountId);
+    }
+
+    const { data, error } = await query;
+    return { data: (data as OwnerAccountOpeningHistory[] | null) ?? null, error };
+  }
+
+  async createClientOperation(
+    dto: CreateClientOperationDto
+  ): Promise<QueryResult<CreateClientOperationResult>> {
+    const { data, error } = await this.supabase.rpc('create_client_operation', {
+      p_operation_date: dto.p_operation_date,
+      p_client_name: dto.p_client_name,
+      p_notes: dto.p_notes,
+      p_payments: dto.p_payments,
+      p_disbursements: dto.p_disbursements,
+      p_allocations: dto.p_allocations ?? null,
+      p_idempotency_key: dto.p_idempotency_key ?? null,
+    });
+
+    return { data: (data as CreateClientOperationResult | null) ?? null, error };
+  }
+
+  async addOperationPayment(dto: AddOperationPaymentDto): Promise<QueryResult<OperationPayment>> {
+    const { data, error } = await this.supabase.rpc('add_operation_payment', {
+      p_operation_id: dto.p_operation_id,
+      p_currency_code: dto.p_currency_code,
+      p_owner_account_id: dto.p_owner_account_id,
+      p_amount_received: dto.p_amount_received,
+      p_payment_date: dto.p_payment_date ?? null,
+      p_voucher_date: dto.p_voucher_date ?? null,
+      p_voucher_reference: dto.p_voucher_reference ?? null,
+      p_is_credit_receivable: dto.p_is_credit_receivable ?? false,
+      p_idempotency_key: dto.p_idempotency_key ?? null,
+    });
+
+    return { data: (data as OperationPayment | null) ?? null, error };
+  }
+
+  async confirmOperationPayment(
+    dto: ConfirmOperationPaymentDto
+  ): Promise<QueryResult<OperationPayment>> {
+    const { data, error } = await this.supabase.rpc('confirm_operation_payment', {
+      p_payment_id: dto.p_payment_id,
+      p_notes: dto.p_notes ?? null,
+    });
+
+    return { data: (data as OperationPayment | null) ?? null, error };
+  }
+
+  async addOperationDisbursement(
+    dto: AddOperationDisbursementDto
+  ): Promise<QueryResult<OperationDisbursement>> {
+    const { data, error } = await this.supabase.rpc('add_operation_disbursement', {
+      p_operation_id: dto.p_operation_id,
+      p_dest_country: dto.p_dest_country,
+      p_dest_currency: dto.p_dest_currency,
+      p_delivery_method: dto.p_delivery_method,
+      p_beneficiary_info: dto.p_beneficiary_info,
+      p_requested_amount_dest: dto.p_requested_amount_dest,
+      p_commercial_quote_mode: dto.p_commercial_quote_mode ?? 'DIRECT_AMOUNT',
+      p_commercial_rate: dto.p_commercial_rate ?? 1,
+      p_delivery_fee_amount: dto.p_delivery_fee_amount ?? 0,
+      p_delivery_fee_currency: dto.p_delivery_fee_currency ?? null,
+    });
+
+    return { data: (data as OperationDisbursement | null) ?? null, error };
+  }
+
+  async allocatePaymentToDisbursement(
+    dto: AllocatePaymentToDisbursementDto
+  ): Promise<QueryResult<PaymentAllocation>> {
+    const { data, error } = await this.supabase.rpc('allocate_payment_to_disbursement', {
+      p_payment_id: dto.p_payment_id,
+      p_disbursement_id: dto.p_disbursement_id,
+      p_allocated_amount_payment_currency: dto.p_allocated_amount_payment_currency,
+    });
+
+    return { data: (data as PaymentAllocation | null) ?? null, error };
+  }
+
+  async executeDisbursement(
+    dto: ExecuteDisbursementDto
+  ): Promise<QueryResult<DisbursementExecution>> {
+    const { data, error } = await this.supabase.rpc('execute_disbursement', {
+      p_disbursement_id: dto.p_disbursement_id,
+      p_paid_from_currency: dto.p_paid_from_currency,
+      p_paid_from_owner_account_id: dto.p_paid_from_owner_account_id,
+      p_debited_amount: dto.p_debited_amount,
+      p_delivered_amount: dto.p_delivered_amount,
+      p_execution_date: dto.p_execution_date ?? null,
+      p_bank_or_blockchain_ref: dto.p_bank_or_blockchain_ref ?? null,
+      p_fee_amount: dto.p_fee_amount ?? 0,
+      p_fee_currency: dto.p_fee_currency ?? null,
+      p_override_unverified: dto.p_override_unverified ?? false,
+      p_override_reason: dto.p_override_reason ?? null,
+      p_allow_overdraft: dto.p_allow_overdraft ?? false,
+      p_overdraft_reason: dto.p_overdraft_reason ?? null,
+      p_idempotency_key: dto.p_idempotency_key ?? null,
+    });
+
+    return { data: (data as DisbursementExecution | null) ?? null, error };
+  }
+
+  async registerOperatingOutflow(dto: RegisterOperatingOutflowDto): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('register_operating_outflow', {
+      p_operation_date: dto.p_operation_date,
+      p_cutoff_period: dto.p_cutoff_period,
+      p_currency_code: dto.p_currency_code,
+      p_owner_account_id: dto.p_owner_account_id,
+      p_category: dto.p_category,
+      p_amount: dto.p_amount,
+      p_notes: dto.p_notes,
+      p_employee_name: dto.p_employee_name ?? null,
+      p_allow_overdraft: dto.p_allow_overdraft ?? false,
+      p_overdraft_reason: dto.p_overdraft_reason ?? null,
+      p_idempotency_key: dto.p_idempotency_key ?? null,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async correctCashLedgerEntryIntegral(
+    dto: CorrectCashLedgerEntryIntegralDto
+  ): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('correct_cash_ledger_entry_integral', {
+      p_entry_id: dto.p_entry_id,
+      p_new_amount: dto.p_new_amount,
+      p_new_category: dto.p_new_category,
+      p_new_owner_account_id: dto.p_new_owner_account_id,
+      p_new_employee_name: dto.p_new_employee_name ?? null,
+      p_new_frozen_usdt_rate: dto.p_new_frozen_usdt_rate ?? null,
+      p_new_notes: dto.p_new_notes ?? null,
+      p_reason: dto.p_reason,
+      p_allow_overdraft: dto.p_allow_overdraft ?? false,
+      p_overdraft_reason: dto.p_overdraft_reason ?? null,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async reverseCashLedgerEntryIntegral(
+    dto: ReverseCashLedgerEntryIntegralDto
+  ): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('reverse_cash_ledger_entry_integral', {
+      p_entry_id: dto.p_entry_id,
+      p_reason: dto.p_reason,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async correctOperationPaymentIntegral(
+    dto: CorrectOperationPaymentIntegralDto
+  ): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('correct_operation_payment_integral', {
+      p_payment_id: dto.p_payment_id,
+      p_new_amount_received: dto.p_new_amount_received,
+      p_new_owner_account_id: dto.p_new_owner_account_id,
+      p_new_accounting_usdt_rate: dto.p_new_accounting_usdt_rate ?? null,
+      p_new_voucher_reference: dto.p_new_voucher_reference ?? null,
+      p_new_notes: dto.p_new_notes ?? null,
+      p_reason: dto.p_reason,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async correctOperationDisbursementIntegral(
+    dto: CorrectOperationDisbursementIntegralDto
+  ): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('correct_operation_disbursement_integral', {
+      p_disbursement_id: dto.p_disbursement_id,
+      p_new_requested_amount_dest: dto.p_new_requested_amount_dest,
+      p_new_commercial_rate: dto.p_new_commercial_rate,
+      p_new_beneficiary_info: dto.p_new_beneficiary_info ?? null,
+      p_reason: dto.p_reason,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async correctDisbursementExecutionIntegral(
+    dto: CorrectDisbursementExecutionIntegralDto
+  ): Promise<QueryResult<string>> {
+    const { data, error } = await this.supabase.rpc('correct_disbursement_execution_integral', {
+      p_execution_id: dto.p_execution_id,
+      p_new_paid_from_owner_account_id: dto.p_new_paid_from_owner_account_id,
+      p_new_debited_amount: dto.p_new_debited_amount,
+      p_new_delivered_amount: dto.p_new_delivered_amount,
+      p_new_fee_amount: dto.p_new_fee_amount ?? 0,
+      p_new_bank_ref: dto.p_new_bank_ref ?? null,
+      p_reason: dto.p_reason,
+      p_allow_overdraft: dto.p_allow_overdraft ?? false,
+      p_overdraft_reason: dto.p_overdraft_reason ?? null,
+    });
+
+    return { data: (data as string | null) ?? null, error };
+  }
+
+  async correctOwnerAccountOpeningBalance(
+    dto: CorrectOwnerAccountOpeningBalanceDto
+  ): Promise<QueryResult<OwnerAccount>> {
+    const { data, error } = await this.supabase.rpc('correct_owner_account_opening_balance', {
+      p_owner_account_id: dto.p_owner_account_id,
+      p_new_opening_balance: dto.p_new_opening_balance,
+      p_reason: dto.p_reason,
+    });
+
+    return { data: (data as OwnerAccount | null) ?? null, error };
   }
 }

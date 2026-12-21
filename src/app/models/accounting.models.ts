@@ -54,6 +54,7 @@ export interface Cutoff {
   snapshot_volume_usdt: number | null;
   snapshot_gross_profit_usdt: number | null;
   snapshot_bank_fees_usdt: number | null;
+  snapshot_operating_expenses_usdt?: number | null;
   snapshot_net_profit_usdt: number | null;
   created_by: string;
   created_at: string;
@@ -218,6 +219,17 @@ export interface CashLedgerEntry {
   deleted_at?: string | null;
   deleted_by?: string | null;
   deleted_reason?: string | null;
+  frozen_usdt_rate?: number | null;
+  frozen_usdt_amount?: number | null;
+  entry_status?: 'ACTIVE' | 'REVERSED' | 'REVERSAL_ENTRY';
+  reverses_entry_id?: string | null;
+  replaced_by_entry_id?: string | null;
+  revision_id?: string | null;
+  employee_name?: string | null;
+  idempotency_key?: string | null;
+  operation_id?: string | null;
+  payment_id?: string | null;
+  execution_id?: string | null;
 }
 
 export interface SoftDeleteCashIncomeDto {
@@ -469,6 +481,7 @@ export interface AuditLog {
   datos_anteriores: Record<string, unknown> | null;
   datos_nuevos: Record<string, unknown> | null;
   created_at: string;
+  summary_humanized?: string | null;
 }
 
 export interface HumanizedAuditLog {
@@ -483,6 +496,7 @@ export interface HumanizedAuditLog {
   datos_anteriores: Record<string, unknown> | null;
   datos_nuevos: Record<string, unknown> | null;
   created_at: string;
+  summary_humanized?: string | null;
 }
 
 export interface UpdateCashLedgerEntryDto {
@@ -809,4 +823,461 @@ export interface RecalculateOrderRatesDto {
   p_cutoff_id?: string | null;
   p_clear_overrides?: boolean;
   p_reason?: string | null;
+}
+
+// ============================================================================
+// Núcleo Contable Multipago, Multisalida y Corrección Integral (Migración 15)
+// ============================================================================
+
+export type PaymentVerificationStatus =
+  | 'PENDING_VERIFICATION'
+  | 'CONFIRMED'
+  | 'CREDIT_RECEIVABLE';
+
+export type ClientOperationStatus = 'OPEN' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+
+export type ActiveRecordStatus = 'ACTIVE' | 'REVERSED';
+
+export type DisbursementStatus = 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
+
+export type CommercialQuoteMode = 'RATE' | 'DIRECT_AMOUNT' | 'FIXED_FEE' | 'PERCENTAGE';
+
+export const VALID_CASH_LEDGER_CATEGORIES: readonly CashCategory[] = [
+  'ORDEN_CLIENTE',
+  'PAGO_VES',
+  'PAGO_PAIS',
+  'P2P_USDT',
+  'GASTO_BANCARIO',
+  'RECARGA_SALDO',
+  'DELIVERY',
+  'PAGO_SUELDO_BS',
+  'DIFERENCIA_AVANCE',
+  'PRESTAMO',
+  'PAGO_SOLICITADO',
+  'SALIDA_JEFE',
+  'SALIDA_CONTROL',
+  'ENTRADA_JEFE',
+  'TRASPASO_CUENTA',
+  'AJUSTE',
+];
+
+export interface ClientOperation {
+  id: string;
+  operation_code: string;
+  operation_date: string;
+  cutoff_period: string;
+  cutoff_id: string | null;
+  client_name: string | null;
+  notes: string | null;
+  status: ClientOperationStatus;
+  reconciliation_status: 'OK' | 'PENDING_RECONCILIATION';
+  legacy_order_id: string | null;
+  idempotency_key: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface OperationPayment {
+  id: string;
+  operation_id: string;
+  currency_code: string;
+  owner_account_id: string | null;
+  amount_received: number;
+  payment_date: string;
+  voucher_date: string;
+  accounting_usdt_rate: number;
+  usdt_equivalent: number;
+  rate_source: string;
+  verification_status: PaymentVerificationStatus;
+  verified_by: string | null;
+  verified_at: string | null;
+  voucher_reference: string | null;
+  notes: string | null;
+  idempotency_key: string | null;
+  cash_ledger_entry_id: string | null;
+  status: ActiveRecordStatus;
+  reverses_payment_id: string | null;
+  revision_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface OperationDisbursement {
+  id: string;
+  operation_id: string;
+  dest_country: string;
+  dest_currency: string;
+  delivery_method: string;
+  beneficiary_info: Record<string, unknown>;
+  requested_amount_dest: number;
+  commercial_quote_mode: CommercialQuoteMode;
+  commercial_rate: number;
+  commercial_usdt_rate: number;
+  commercial_usdt_value: number;
+  delivery_fee_amount: number;
+  delivery_fee_currency: string | null;
+  status: DisbursementStatus;
+  notes: string | null;
+  requested_at: string;
+  completed_at: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface PaymentAllocation {
+  id: string;
+  payment_id: string;
+  disbursement_id: string;
+  allocated_amount_payment_currency: number;
+  frozen_accounting_rate: number;
+  allocated_usdt_equivalent: number;
+  status: ActiveRecordStatus;
+  reverses_allocation_id: string | null;
+  revision_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface DisbursementExecution {
+  id: string;
+  disbursement_id: string;
+  paid_from_currency: string;
+  paid_from_owner_account_id: string | null;
+  debited_amount: number;
+  delivered_currency: string;
+  delivered_amount: number;
+  effective_rate: number;
+  debited_usdt_equivalent: number;
+  fee_amount: number;
+  fee_currency: string | null;
+  fee_usdt_equivalent: number;
+  execution_date: string;
+  bank_or_blockchain_ref: string | null;
+  cash_ledger_entry_id: string | null;
+  fee_ledger_entry_id: string | null;
+  idempotency_key: string | null;
+  status: ActiveRecordStatus;
+  reverses_execution_id: string | null;
+  revision_id: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface FinancialRevision {
+  id: string;
+  revision_type: string;
+  entity_table: string;
+  entity_id: string;
+  reason: string;
+  before_snapshot: Record<string, unknown> | null;
+  after_snapshot: Record<string, unknown> | null;
+  balance_deltas: Record<string, unknown> | null;
+  actor_id: string | null;
+  created_at: string;
+}
+
+export interface OwnerAccountOpeningHistory {
+  id: string;
+  owner_account_id: string;
+  previous_balance: number;
+  new_balance: number;
+  delta_amount: number;
+  reason: string;
+  revision_id: string | null;
+  changed_by: string | null;
+  created_at: string;
+}
+
+export interface PaymentBalanceView {
+  payment_id: string;
+  operation_id: string;
+  operation_code: string;
+  currency_code: string;
+  owner_account_id: string | null;
+  owner_account_name: string | null;
+  owner_name: string | null;
+  amount_received: number;
+  accounting_usdt_rate: number;
+  usdt_equivalent: number;
+  verification_status: PaymentVerificationStatus;
+  verified_by: string | null;
+  verified_at: string | null;
+  voucher_reference: string | null;
+  payment_date: string;
+  voucher_date: string;
+  status: ActiveRecordStatus;
+  allocated_amount: number;
+  allocated_usdt: number;
+  available_amount: number;
+  available_usdt: number;
+}
+
+export interface DisbursementVerificationBadge {
+  payment_id: string;
+  currency_code: string;
+  owner_account_name: string | null;
+  verification_status: PaymentVerificationStatus;
+  voucher_reference: string | null;
+}
+
+export interface DisbursementQueueItem {
+  disbursement_id: string;
+  operation_id: string;
+  operation_code: string;
+  operation_date: string;
+  client_name: string | null;
+  dest_country: string;
+  dest_currency: string;
+  delivery_method: string;
+  beneficiary_info: Record<string, unknown>;
+  requested_amount_dest: number;
+  commercial_quote_mode: CommercialQuoteMode;
+  commercial_rate: number;
+  commercial_usdt_value: number;
+  status: DisbursementStatus;
+  requested_at: string;
+  completed_at: string | null;
+  origin_accounts_summary: string;
+  all_payments_confirmed: boolean;
+  verification_badges: DisbursementVerificationBadge[];
+  funded_usdt: number;
+  executed_amount_dest: number;
+  pending_amount_dest: number;
+  executed_cost_usdt: number;
+  executed_fee_usdt: number;
+}
+
+export interface OperationProfitabilityView {
+  operation_id: string;
+  operation_code: string;
+  operation_date: string;
+  cutoff_period: string;
+  cutoff_id: string | null;
+  client_name: string | null;
+  status: ClientOperationStatus;
+  reconciliation_status: 'OK' | 'PENDING_RECONCILIATION';
+  legacy_order_id: string | null;
+  received_usdt: number;
+  allocated_usdt: number;
+  unallocated_usdt: number;
+  executed_cost_usdt: number;
+  bank_fees_usdt: number;
+  gross_profit_usdt: number;
+  net_profit_usdt: number;
+  net_margin_pct: number;
+}
+
+export interface CreateOperationPaymentInput {
+  currency_code: string;
+  owner_account_id: string | null;
+  amount_received: number;
+  payment_date?: string;
+  voucher_date?: string;
+  accounting_usdt_rate?: number | null;
+  voucher_reference?: string | null;
+  notes?: string | null;
+  is_credit_receivable?: boolean;
+  verification_status?: PaymentVerificationStatus;
+}
+
+export interface CreateOperationDisbursementInput {
+  dest_country: string;
+  dest_currency: string;
+  delivery_method: string;
+  beneficiary_info: Record<string, unknown>;
+  requested_amount_dest: number;
+  commercial_quote_mode: CommercialQuoteMode;
+  commercial_rate: number;
+  delivery_fee_amount?: number;
+  delivery_fee_currency?: string | null;
+  notes?: string | null;
+}
+
+export interface CreateOperationAllocationInput {
+  payment_index: number;
+  disbursement_index: number;
+  allocated_amount_payment_currency: number;
+}
+
+export interface CreateClientOperationDto {
+  p_operation_date: string;
+  p_client_name: string | null;
+  p_notes: string | null;
+  p_payments: CreateOperationPaymentInput[];
+  p_disbursements: CreateOperationDisbursementInput[];
+  p_allocations?: CreateOperationAllocationInput[] | null;
+  p_idempotency_key?: string | null;
+}
+
+export interface CreateClientOperationResult {
+  operation_id: string;
+  operation_code?: string;
+  payment_ids?: string[];
+  disbursement_ids?: string[];
+  idempotent_replay?: boolean;
+}
+
+export interface AddOperationPaymentDto {
+  p_operation_id: string;
+  p_currency_code: string;
+  p_owner_account_id: string | null;
+  p_amount_received: number;
+  p_payment_date?: string;
+  p_voucher_date?: string;
+  p_voucher_reference?: string | null;
+  p_is_credit_receivable?: boolean;
+  p_idempotency_key?: string | null;
+}
+
+export interface ConfirmOperationPaymentDto {
+  p_payment_id: string;
+  p_notes?: string | null;
+}
+
+export interface AddOperationDisbursementDto {
+  p_operation_id: string;
+  p_dest_country: string;
+  p_dest_currency: string;
+  p_delivery_method: string;
+  p_beneficiary_info: Record<string, unknown>;
+  p_requested_amount_dest: number;
+  p_commercial_quote_mode?: CommercialQuoteMode;
+  p_commercial_rate?: number;
+  p_delivery_fee_amount?: number;
+  p_delivery_fee_currency?: string | null;
+}
+
+export interface AllocatePaymentToDisbursementDto {
+  p_payment_id: string;
+  p_disbursement_id: string;
+  p_allocated_amount_payment_currency: number;
+}
+
+export interface ExecuteDisbursementDto {
+  p_disbursement_id: string;
+  p_paid_from_currency: string;
+  p_paid_from_owner_account_id: string | null;
+  p_debited_amount: number;
+  p_delivered_amount: number;
+  p_execution_date?: string;
+  p_bank_or_blockchain_ref?: string | null;
+  p_fee_amount?: number;
+  p_fee_currency?: string | null;
+  p_override_unverified?: boolean;
+  p_override_reason?: string | null;
+  p_allow_overdraft?: boolean;
+  p_overdraft_reason?: string | null;
+  p_idempotency_key?: string | null;
+}
+
+export interface RegisterOperatingOutflowDto {
+  p_operation_date: string;
+  p_cutoff_period: string;
+  p_currency_code: string;
+  p_owner_account_id: string | null;
+  p_category: CashCategory;
+  p_amount: number;
+  p_notes: string;
+  p_employee_name?: string | null;
+  p_allow_overdraft?: boolean;
+  p_overdraft_reason?: string | null;
+  p_idempotency_key?: string | null;
+}
+
+export interface CorrectCashLedgerEntryIntegralDto {
+  p_entry_id: string;
+  p_new_amount: number;
+  p_new_category: CashCategory;
+  p_new_owner_account_id: string | null;
+  p_new_employee_name?: string | null;
+  p_new_frozen_usdt_rate?: number | null;
+  p_new_notes?: string | null;
+  p_reason: string;
+  p_allow_overdraft?: boolean;
+  p_overdraft_reason?: string | null;
+}
+
+export interface ReverseCashLedgerEntryIntegralDto {
+  p_entry_id: string;
+  p_reason: string;
+}
+
+export interface CorrectOperationPaymentIntegralDto {
+  p_payment_id: string;
+  p_new_amount_received: number;
+  p_new_owner_account_id: string | null;
+  p_new_accounting_usdt_rate?: number | null;
+  p_new_voucher_reference?: string | null;
+  p_new_notes?: string | null;
+  p_reason: string;
+}
+
+export interface CorrectOperationDisbursementIntegralDto {
+  p_disbursement_id: string;
+  p_new_requested_amount_dest: number;
+  p_new_commercial_rate: number;
+  p_new_beneficiary_info?: Record<string, unknown> | null;
+  p_reason: string;
+}
+
+export interface CorrectDisbursementExecutionIntegralDto {
+  p_execution_id: string;
+  p_new_paid_from_owner_account_id: string | null;
+  p_new_debited_amount: number;
+  p_new_delivered_amount: number;
+  p_new_fee_amount?: number;
+  p_new_bank_ref?: string | null;
+  p_reason: string;
+  p_allow_overdraft?: boolean;
+  p_overdraft_reason?: string | null;
+}
+
+export interface CorrectOwnerAccountOpeningBalanceDto {
+  p_owner_account_id: string;
+  p_new_opening_balance: number;
+  p_reason: string;
+}
+
+export function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+}
+
+export function getVerificationStatusLabel(status: PaymentVerificationStatus): string {
+  switch (status) {
+    case 'CONFIRMED':
+      return '✅ Confirmado';
+    case 'PENDING_VERIFICATION':
+      return '⏳ Pendiente de confirmar';
+    case 'CREDIT_RECEIVABLE':
+      return 'Crédito por cobrar';
+  }
+}
+
+export function getClientOperationStatusLabel(status: ClientOperationStatus): string {
+  switch (status) {
+    case 'OPEN':
+      return 'Abierta';
+    case 'PARTIAL':
+      return 'Parcial';
+    case 'COMPLETED':
+      return 'Completada';
+    case 'CANCELLED':
+      return 'Cancelada';
+  }
+}
+
+export function getDisbursementStatusLabel(status: DisbursementStatus): string {
+  switch (status) {
+    case 'PENDING':
+      return 'Pendiente';
+    case 'PARTIAL':
+      return 'Parcial';
+    case 'COMPLETED':
+      return 'Completada';
+    case 'CANCELLED':
+      return 'Cancelada';
+  }
 }

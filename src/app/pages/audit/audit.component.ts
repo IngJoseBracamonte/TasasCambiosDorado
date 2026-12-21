@@ -15,6 +15,13 @@ const TABLE_LABELS: Record<string, string> = {
   rate_board_barinas: 'Tasas Barinas',
   rate_board_snapshots: 'Historial de Tasas',
   profiles: 'Usuario / Perfil',
+  financial_revisions: 'Revisión Contable Integral',
+  client_operations: 'Expediente de Operación',
+  operation_payments: 'Pago de Operación',
+  operation_disbursements: 'Salida de Operación',
+  payment_allocations: 'Asignación de Pago',
+  disbursement_executions: 'Ejecución de Salida',
+  owner_account_opening_history: 'Historial de Apertura',
 };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -39,6 +46,14 @@ const FIELD_LABELS: Array<{ key: string; label: string }> = [
   { key: 'category', label: 'Categoría' },
   { key: 'voucher_date', label: 'Fecha Comprobante' },
   { key: 'processed_date', label: 'Fecha Proceso' },
+  { key: 'entry_status', label: 'Estado del Asiento' },
+  { key: 'verification_status', label: 'Verificación Bancaria' },
+  { key: 'amount_received', label: 'Monto Recibido' },
+  { key: 'requested_amount_dest', label: 'Monto Solicitado' },
+  { key: 'debited_amount', label: 'Monto Debitado' },
+  { key: 'delivered_amount', label: 'Monto Entregado' },
+  { key: 'opening_balance', label: 'Balance Inicial' },
+  { key: 'employee_name', label: 'Empleado' },
   { key: 'notes', label: 'Notas' },
 ];
 
@@ -63,6 +78,12 @@ const FIELD_LABELS: Array<{ key: string; label: string }> = [
             class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
           >
             <option value="ALL">Todos los módulos</option>
+            <option value="financial_revisions">Revisión Contable Integral</option>
+            <option value="client_operations">Expediente de Operación</option>
+            <option value="operation_payments">Pago de Operación</option>
+            <option value="operation_disbursements">Salida de Operación</option>
+            <option value="disbursement_executions">Ejecución de Salida</option>
+            <option value="owner_account_opening_history">Historial de Apertura</option>
             <option value="remittance_orders">Orden de Remesa</option>
             <option value="cash_ledger">Movimiento de Caja</option>
             <option value="cutoffs">Corte Contable</option>
@@ -244,6 +265,37 @@ export class AuditComponent implements OnInit {
     const prev = log.datos_anteriores ?? {};
     const next = log.datos_nuevos ?? {};
 
+    if (log.tabla === 'financial_revisions') {
+      const revType = String(next['revision_type'] ?? prev['revision_type'] ?? 'Corrección integral');
+      const beforeAmt = (next['before_snapshot'] as Record<string, unknown> | undefined)?.['amount'] ??
+        (next['before_snapshot'] as Record<string, unknown> | undefined)?.['amount_received'] ??
+        (next['before_snapshot'] as Record<string, unknown> | undefined)?.['opening_balance'];
+      const afterAmt = (next['after_snapshot'] as Record<string, unknown> | undefined)?.['amount'] ??
+        (next['after_snapshot'] as Record<string, unknown> | undefined)?.['amount_received'] ??
+        (next['after_snapshot'] as Record<string, unknown> | undefined)?.['opening_balance'];
+      if (beforeAmt !== undefined && afterAmt !== undefined) {
+        return `${revType}: ${beforeAmt} → ${afterAmt}`;
+      }
+      return log.summary_humanized || `Revisión contable (${revType})`;
+    }
+
+    if (
+      log.tabla === 'operation_payments' &&
+      log.accion === 'UPDATE' &&
+      next['verification_status'] === 'CONFIRMED'
+    ) {
+      const ref = next['voucher_reference'] ? ` · Ref: ${String(next['voucher_reference'])}` : '';
+      return `Confirmación bancaria ✅ (${next['amount_received'] ?? ''} ${next['currency_code'] ?? ''}${ref})`;
+    }
+
+    if (log.tabla === 'cash_ledger' && next['entry_status'] === 'REVERSAL_ENTRY') {
+      return `Contra-asiento de reversión por ${next['amount'] ?? ''} ${next['account_code'] ?? ''} (${next['entry_type'] ?? ''})`;
+    }
+
+    if (log.tabla === 'cash_ledger' && log.accion === 'UPDATE' && next['entry_status'] === 'REVERSED') {
+      return `Asiento marcado como Reversado (${prev['amount'] ?? ''} ${prev['account_code'] ?? ''})`;
+    }
+
     if (log.accion === 'INSERT') {
       const parts = FIELD_LABELS.filter((f) => next[f.key] !== undefined && next[f.key] !== null)
         .slice(0, 4)
@@ -267,7 +319,7 @@ export class AuditComponent implements OnInit {
       }
     }
 
-    return diffs.length > 0 ? diffs.join(' | ') : 'Actualización de registro';
+    return diffs.length > 0 ? diffs.join(' | ') : (log.summary_humanized || 'Actualización de registro');
   }
 
   exportToExcel(): void {

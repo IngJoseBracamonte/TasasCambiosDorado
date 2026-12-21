@@ -4,8 +4,11 @@ import { FormsModule } from '@angular/forms';
 import {
   BinanceAccount,
   DailyNetProfit,
+  getClientOperationStatusLabel,
   getOrderStatusLabel,
+  getRoleLabel,
   isOwnerAccountCompatible,
+  OperationProfitabilityView,
   OrderProfitability,
   OwnerAccount,
   ReportingCutoff,
@@ -65,11 +68,11 @@ import { SupabaseService } from '../../services/supabase.service';
       @if (canEdit()) {
         <div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm">
           <strong>Edición habilitada</strong> — Puedes corregir los montos de las órdenes desde este reporte.
-          Los cálculos siguen siendo generados por PostgreSQL y cada cambio exige motivo.
+          Los cálculos oficiales son generados por el servidor y cada cambio exige motivo.
         </div>
       } @else {
         <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-sm">
-          <strong>Solo lectura</strong> — Tu rol ({{ currentProfile()?.role }}) permite visualizar el reporte.
+          <strong>Solo lectura</strong> — Tu rol ({{ currentRoleLabel() }}) permite visualizar el reporte.
           La edición está reservada para <strong>Control</strong> y <strong>Admin</strong>.
         </div>
       }
@@ -278,6 +281,85 @@ import { SupabaseService } from '../../services/supabase.service';
         }
       </div>
 
+      <!-- Rentabilidad Consolidada por Operación (Núcleo Multipago / Multisalida) -->
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-slate-800">Rentabilidad Consolidada por Operación</h2>
+            <p class="text-xs text-slate-500">
+              Valor recibido en USDT, costo real ejecutado, comisiones, ganancia neta, margen y saldo sin asignar.
+            </p>
+          </div>
+          <span class="text-xs text-slate-500">{{ filteredOperationProfit().length }} operaciones</span>
+        </div>
+
+        @if (loading()) {
+          <div class="p-6 text-center text-slate-500 text-sm">Cargando operaciones...</div>
+        } @else if (filteredOperationProfit().length === 0) {
+          <div class="p-6 text-center text-slate-500 text-sm">
+            No hay operaciones registradas para el filtro seleccionado.
+          </div>
+        } @else {
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs sm:text-sm text-left">
+              <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th class="px-3 py-3">Expediente</th>
+                  <th class="px-3 py-3">Fecha</th>
+                  <th class="px-3 py-3">Cliente</th>
+                  <th class="px-3 py-3 text-right">Recibido USDT</th>
+                  <th class="px-3 py-3 text-right">Costo Ejecutado USDT</th>
+                  <th class="px-3 py-3 text-right">Comisiones USDT</th>
+                  <th class="px-3 py-3 text-right">Ganancia Bruta</th>
+                  <th class="px-3 py-3 text-right">Ganancia Neta</th>
+                  <th class="px-3 py-3 text-right">Margen %</th>
+                  <th class="px-3 py-3 text-right">Sin Asignar USDT</th>
+                  <th class="px-3 py-3">Estado / Conciliación</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200">
+                @for (op of filteredOperationProfit(); track op.operation_id) {
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-3 py-2.5 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                      {{ op.operation_code }}
+                    </td>
+                    <td class="px-3 py-2.5 whitespace-nowrap text-slate-600">{{ op.operation_date }}</td>
+                    <td class="px-3 py-2.5 text-slate-700">{{ op.client_name || '—' }}</td>
+                    <td class="px-3 py-2.5 text-right font-mono">{{ op.received_usdt | number: '1.2-4' }}</td>
+                    <td class="px-3 py-2.5 text-right font-mono">{{ op.executed_cost_usdt | number: '1.2-4' }}</td>
+                    <td class="px-3 py-2.5 text-right font-mono text-rose-700">
+                      -{{ op.bank_fees_usdt | number: '1.2-4' }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right font-mono text-emerald-700">
+                      {{ op.gross_profit_usdt | number: '1.2-4' }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right font-mono font-bold text-amber-800">
+                      {{ op.net_profit_usdt | number: '1.2-4' }}
+                    </td>
+                    <td class="px-3 py-2.5 text-right font-mono font-semibold">
+                      {{ op.net_margin_pct | number: '1.2-2' }}%
+                    </td>
+                    <td class="px-3 py-2.5 text-right font-mono text-slate-600">
+                      {{ op.unallocated_usdt | number: '1.2-4' }}
+                    </td>
+                    <td class="px-3 py-2.5 whitespace-nowrap">
+                      <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
+                        {{ getClientOperationStatusLabel(op.status) }}
+                      </span>
+                      @if (op.reconciliation_status === 'PENDING_RECONCILIATION') {
+                        <span class="ml-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">
+                          Por conciliar
+                        </span>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+
       @if (editingOrder(); as order) {
         <div class="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/50 p-4">
           <form
@@ -433,6 +515,10 @@ export class RentabilidadComponent implements OnInit {
   private supabase = inject(SupabaseService);
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
+  readonly currentRoleLabel = computed(() => {
+    const role = this.currentProfile()?.role;
+    return role ? getRoleLabel(role) : '';
+  });
 
   readonly currentProfile = this.supabase.currentProfile;
   readonly successMessage = signal('');
@@ -452,6 +538,9 @@ export class RentabilidadComponent implements OnInit {
   readonly editOverrideDestRate = signal<string>('');
   readonly editOverrideGrossProfit = signal<string>('');
   readonly loading = signal(false);
+  readonly getClientOperationStatusLabel = getClientOperationStatusLabel;
+  readonly operationProfit = signal<OperationProfitabilityView[]>([]);
+  readonly initialOriginOwnerAccountId = signal('');
   readonly errorMessage = signal('');
   readonly saving = signal<string | null>(null);
   readonly editingOrder = signal<OrderProfitability | null>(null);
@@ -483,6 +572,15 @@ export class RentabilidadComponent implements OnInit {
   readonly filteredOrderProfit = computed(() => {
     const cutoffId = this.selectedCutoffId();
     const rows = this.orderProfit();
+    if (!cutoffId) {
+      return rows;
+    }
+    return rows.filter((row) => row.cutoff_id === cutoffId);
+  });
+
+  readonly filteredOperationProfit = computed(() => {
+    const cutoffId = this.selectedCutoffId();
+    const rows = this.operationProfit();
     if (!cutoffId) {
       return rows;
     }
@@ -526,15 +624,16 @@ export class RentabilidadComponent implements OnInit {
     this.errorMessage.set('');
     this.successMessage.set('');
     try {
-      const [dailyRes, orderRes, cutoffsRes, accountsRes, ownerAccountsRes] = await Promise.all([
+      const [dailyRes, orderRes, opRes, cutoffsRes, accountsRes, ownerAccountsRes] = await Promise.all([
         this.supabase.getDailyNetProfit(),
         this.supabase.getOrderProfitability(),
+        this.supabase.getOperationProfitability(200),
         this.supabase.getReportingCutoffs(),
         this.supabase.getAllBinanceAccounts(),
         this.supabase.getOwnerAccounts(),
       ]);
 
-      const firstError = dailyRes.error ?? orderRes.error ?? cutoffsRes.error;
+      const firstError = dailyRes.error ?? orderRes.error ?? opRes.error ?? cutoffsRes.error;
       if (firstError) {
         this.errorMessage.set(`Error cargando reportes de rentabilidad: ${firstError.message}`);
         return;
@@ -543,6 +642,7 @@ export class RentabilidadComponent implements OnInit {
       this.cutoffs.set(cutoffsRes.data ?? []);
       this.dailyProfit.set(dailyRes.data ?? []);
       this.orderProfit.set(orderRes.data ?? []);
+      this.operationProfit.set(opRes.data ?? []);
       this.accounts.set(accountsRes.data ?? []);
       this.ownerAccounts.set(ownerAccountsRes.data ?? []);
     } catch (error: unknown) {
@@ -567,6 +667,7 @@ export class RentabilidadComponent implements OnInit {
     this.editingOrder.set(order);
     this.editOriginAccount.set(order.origin_account);
     this.editDestinationAccount.set(order.destination_account);
+    this.initialOriginOwnerAccountId.set(order.origin_owner_account_id ?? '');
     this.editOriginOwnerAccountId.set(order.origin_owner_account_id ?? '');
     this.editAmountReceived.set(Number(order.amount_received_origin));
     this.editAmountToDeliver.set(Number(order.amount_to_deliver_dest));
@@ -673,10 +774,11 @@ export class RentabilidadComponent implements OnInit {
       const ovDest = String(this.editOverrideDestRate() ?? '').trim();
       const ovProfit = String(this.editOverrideGrossProfit() ?? '').trim();
       const ownerId = this.editOriginOwnerAccountId();
+      const shouldClearOwner = this.initialOriginOwnerAccountId() !== '' && ownerId === '';
       const { data, error } = await this.supabase.updateRemittanceOrderFull({
         p_order_id: order.order_id,
         p_origin_owner_account_id: ownerId || null,
-        p_clear_owner_account: !ownerId,
+        p_clear_owner_account: shouldClearOwner,
         p_amount_received_origin: amountReceived,
         p_amount_to_deliver_dest: amountToDeliver,
         p_bot_quote_value: quoteValue,

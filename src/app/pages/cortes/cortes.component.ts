@@ -212,7 +212,7 @@ import { SupabaseService } from '../../services/supabase.service';
                   </div>
 
                   @if (cutoff.status === 'CERRADO') {
-                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-slate-100 text-xs">
+                    <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-2 border-t border-slate-100 text-xs">
                       <div class="bg-slate-50 rounded-lg p-2">
                         <p class="text-slate-500">Órdenes</p>
                         <p class="font-bold text-slate-800">{{ cutoff.snapshot_orders_count ?? 0 }}</p>
@@ -233,6 +233,12 @@ import { SupabaseService } from '../../services/supabase.service';
                         <p class="text-slate-500">Gastos Bancarios</p>
                         <p class="font-bold text-red-600">
                           {{ cutoff.snapshot_bank_fees_usdt ?? 0 | number: '1.2-2' }} USDT
+                        </p>
+                      </div>
+                      <div class="bg-slate-50 rounded-lg p-2">
+                        <p class="text-slate-500">Gastos Operativos</p>
+                        <p class="font-bold text-amber-700">
+                          {{ cutoff.snapshot_operating_expenses_usdt ?? 0 | number: '1.2-2' }} USDT
                         </p>
                       </div>
                       <div class="bg-emerald-50 rounded-lg p-2">
@@ -543,6 +549,7 @@ export class CortesComponent implements OnInit {
       'Volumen USDT': c.snapshot_volume_usdt ?? 0,
       'Ganancia Bruta': c.snapshot_gross_profit_usdt ?? 0,
       'Gastos Bancarios': c.snapshot_bank_fees_usdt ?? 0,
+      'Gastos Operativos': c.snapshot_operating_expenses_usdt ?? 0,
       'Utilidad Neta': c.snapshot_net_profit_usdt ?? 0,
       'Cerrado el': c.closed_at ? formatShortDateTime(c.closed_at) : 'Abierto',
       Notas: c.notes ?? '',
