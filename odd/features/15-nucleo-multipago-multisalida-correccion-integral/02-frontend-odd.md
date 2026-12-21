@@ -22,6 +22,9 @@
   - `src/app/pages/rentabilidad/rentabilidad.component.ts`
   - `src/app/pages/cortes/cortes.component.ts`
   - `src/app/pages/audit/audit.component.ts`
+  - `src/app/models/order-financial-detail.models.ts`
+  - `src/app/models/order-financial-detail.models.spec.mjs`
+  - `src/app/shared/order-financial-detail.component.ts`
 - **Fuera de alcance explícito:**
   - Esquema SQL (`supabase/**`), reporte QA (`03-qa-use-cases.md`) y ejecución de `git commit/push`.
 
@@ -120,6 +123,16 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - La navegación de edición consulta el movimiento por ID directamente, sin depender del límite/paginación de la tabla de Caja, y muestra el error de consulta si ya no está disponible.
 - El backend sigue siendo autoridad final y el corte cerrado continúa protegido por las reglas contables existentes.
 
+### 5.7 Detalle Financiero por Orden y Exportación
+- **Contratos consumidos:** `OrderProfitability[]` desde `v_order_profitability`, `RemittanceOrder[]` desde `remittance_orders`, `CashLedgerEntry[]` enlazados por `order_id`, y cuentas `OwnerAccount[]` para identificar dónde se recibió el ingreso.
+- **Gateway:** `SupabaseService.getCashLedgerForOrders(orderIds)` devuelve todos los movimientos `ACTIVE` y no eliminados de las órdenes; las consultas paginan y agrupan IDs para no truncar el detalle.
+- **Reglas del detalle:** se muestran por separado cada ingreso y cada envío (`PAGO_VES`/`PAGO_PAIS`), fecha, moneda/cuenta, dueño, monto, nota y equivalente USDT congelado. Los gastos `GASTO_BANCARIO` se vinculan a un envío solo cuando el backend permite identificar un único evento (`execution_id` idéntico o, si falta alguno, `created_at` idéntico con un único envío candidato); IDs de ejecución contradictorios o marcas de tiempo ambiguas nunca se asocian. Si no se puede demostrar relación individual, se presentan como gasto de la orden sin asociación, sin inventar el vínculo. El equivalente individual proviene de `frozen_usdt_amount`; si no existe, UI/Excel lo marca como no disponible y no recalcula tasas.
+- **Presentación:** expandir una fila en `/rentabilidad` o en el reporte de órdenes `/cortes` muestra el detalle. `/cortes` filtra por todos, sin corte o un corte específico.
+- **Excel:** un archivo por reporte con hojas `Resumen por orden` y `Movimientos`, incluyendo todos los órdenes de la selección/filtro y cada asiento individual; roles `admin`/`operador_control` según guards vigentes.
+- **Estados / aceptación:** loading, error visible y estado vacío; el Excel queda deshabilitado mientras carga o si no hay órdenes. Cada orden debe mostrar sus ingresos, múltiples envíos, gastos individualmente atribuibles, gastos no atribuibles por separado, cuenta de ingreso y equivalentes USDT persistidos.
+- [x] **CA-FE-08:** `/rentabilidad` y `/cortes` muestran los movimientos financieros por orden, con comisiones asociadas únicamente cuando existe una relación verificable y USDT congelado sin recalcular tasas.
+- [x] **CA-FE-09:** Ambas pantallas exportan el filtro actual a Excel en hojas `Resumen por orden` y `Movimientos`, con paginación completa, cuenta receptora y estado de equivalentes ausentes.
+
 ---
 
 ## Stage 6 — Implement (Implementación Limpia por Capas)
@@ -140,6 +153,11 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
   - `caja/caja.component.ts` (corrección QA `BUG-01`): Eliminación de mención visible a `PostgreSQL` en nota referencial de vista previa.
   - `cortes/cortes.component.ts`: Incorporación de `snapshot_operating_expenses_usdt` en tarjetas de cortes cerrados y exportación Excel.
     - Separa gastos operativos pendientes de otros egresos y agrega navegación directa a Caja para corregir un gasto operativo pendiente.
+    - Añade reporte de órdenes filtrable por todos los cortes, órdenes sin corte o un corte específico, con detalle expandible y exportación Excel.
+  - `models/order-financial-detail.models.ts` y `shared/order-financial-detail.component.ts`: Mapeo tipado de ingresos, envíos y gastos bancarios; resumen de valores USDT disponibles/faltantes; tabla de detalle compartida por Rentabilidad y Cortes.
+  - `rentabilidad/rentabilidad.component.ts`: Detalle financiero expandible por orden y libro Excel con resumen y movimientos.
+  - `supabase.service.ts`: Consultas paginadas de órdenes, rentabilidad y ledger por lotes de IDs; orden estable para evitar omisiones entre páginas.
+  - `models/order-financial-detail.models.spec.mjs`: Pruebas AAA de movimientos vinculados y no vinculados, orden envío/comisión y USDT ausente.
   - `audit/audit.component.ts`: Etiquetas en español para módulos del nuevo núcleo e interpretación clara de `financial_revisions`, confirmaciones `✅` y reversiones.
 
 ---
@@ -150,18 +168,22 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
   Set-Location "C:\Users\J_Bra\.gemini\antigravity\scratch\TasasCambiosDorado"
   npm.cmd run build
   # Exit code: 0
-  # Application bundle generation complete. [4.353 seconds]
-  # Initial total: 1.23 MB | 0 errores de compilación TypeScript/Angular
+  # Application bundle generation complete. [6.142 seconds]
+  # Initial total: 1.25 MB | 0 errores de compilación TypeScript/Angular
+
+  node --experimental-strip-types --test src/app/models/order-financial-detail.models.spec.mjs
+  # tests 3 | pass 3 | fail 0
 
   Get-ChildItem -Path "src/app" -Recurse -Filter "*.ts" | Select-String -Pattern "PostgreSQL|RLS"
   # 0 coincidencias en plantillas UI (únicamente comentario JSDoc interno en accounting.models.ts:639)
   ```
-- **Evidencias de cumplimiento de CA-FE-01..CA-FE-07:**
+- **Evidencias de cumplimiento de CA-FE-01..CA-FE-09:**
   - Compilación de producción `ng build` exitosa sin errores ni advertencias bloqueantes.
   - Paridad 1:1 verificada entre `01-backend-odd.md`, `15_nucleo_multipago_multisalida_correccion_integral.sql`, `accounting.models.ts` y `supabase.service.ts`.
   - Separación visible implementada en `/caja`: filtros `Todos`, `Gastos operativos` y `Gastos normales`.
   - Modal de corrección limita las categorías de un gasto operativo a las cuatro categorías operativas y excluye esas categorías de los movimientos normales.
   - `/cortes` permite editar directamente desde la bandeja de gastos operativos pendientes mediante navegación a `/caja?editEntryId=<id>`.
+  - `/rentabilidad` y `/cortes` exponen el detalle por orden y exportan un libro con resumen y movimientos; las pruebas del mapeo pasan (3/3), incluidas asociaciones ambiguas y ejecución contradictoria.
   - `npm.cmd run build`: PASS con aplicación Angular compilada.
 - **Hand-off para el Agente QA (`qa-functional`):**
   - **Rutas y flujos listos para probar:**
@@ -173,3 +195,4 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
     6. `/cierre-caja`: Editar balance inicial con motivo obligatorio y validar historial formal de apertura.
     7. `/rentabilidad`: Verificar bloqueo de ruta para `atencion_cliente`/`operador_bs`, conservación de `origin_owner_account_id` al editar órdenes y tabla consolidada de operaciones.
     8. `/cortes` y `/audit`: Verificar `Gastos Operativos` en cortes cerrados y trazabilidad humanizada de revisiones, confirmaciones `✅` y reversiones.
+    9. `/rentabilidad` y `/cortes`: Abrir una orden con varios ingresos/envíos, validar montos, fechas, cuenta receptora y comisiones asociadas/no asociadas; exportar a Excel y comprobar las hojas `Resumen por orden` y `Movimientos`, incluyendo el filtro de corte seleccionado.

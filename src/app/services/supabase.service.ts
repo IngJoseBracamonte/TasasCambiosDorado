@@ -85,8 +85,10 @@ export interface OrdersFilter {
   statuses?: OrderStatus[];
   calculationMode?: CalculationMode;
   receivableStatus?: ReceivableStatus;
+  cutoffId?: string;
   onlyUnassigned?: boolean;
   limit?: number;
+  offset?: number;
 }
 
 export interface CashLedgerFilter {
@@ -102,6 +104,11 @@ export interface CashLedgerFilter {
   includeReversed?: boolean;
   limit?: number;
 }
+
+const CASH_LEDGER_SELECT =
+  'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at, deleted_at, deleted_by, deleted_reason, frozen_usdt_rate, frozen_usdt_amount, entry_status, reverses_entry_id, replaced_by_entry_id, revision_id, employee_name, idempotency_key, operation_id, payment_id, execution_id';
+const ORDER_PROFITABILITY_SELECT =
+  'order_id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, origin_owner_account_id, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at';
 
 @Injectable({
   providedIn: 'root',
@@ -262,7 +269,14 @@ export class SupabaseService {
       )
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
-      .limit(filters.limit ?? 100);
+      .order('id', { ascending: false });
+
+    const limit = filters.limit ?? 100;
+    if (filters.offset !== undefined) {
+      query = query.range(filters.offset, filters.offset + limit - 1);
+    } else {
+      query = query.limit(limit);
+    }
 
     if (filters.destinationAccount) {
       query = query.eq('destination_account', filters.destinationAccount);
@@ -284,12 +298,36 @@ export class SupabaseService {
       query = query.eq('receivable_status', filters.receivableStatus);
     }
 
+    if (filters.cutoffId) {
+      query = query.eq('cutoff_id', filters.cutoffId);
+    }
+
     if (filters.onlyUnassigned) {
       query = query.is('cutoff_id', null);
     }
 
     const { data, error } = await query;
     return { data: (data as RemittanceOrder[] | null) ?? null, error };
+  }
+
+  async getAllOrdersForReport(
+    filters: Omit<OrdersFilter, 'limit' | 'offset'> = {}
+  ): Promise<QueryResult<RemittanceOrder[]>> {
+    const pageSize = 500;
+    const orders: RemittanceOrder[] = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.getOrders({ ...filters, limit: pageSize, offset });
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = data ?? [];
+      orders.push(...page);
+      if (page.length < pageSize) {
+        return { data: orders, error: null };
+      }
+    }
   }
 
   async createOrder(dto: CreateRemittanceOrderDto): Promise<QueryResult<RemittanceOrder>> {
@@ -319,9 +357,7 @@ export class SupabaseService {
   async getCashLedger(filters: CashLedgerFilter = {}): Promise<QueryResult<CashLedgerEntry[]>> {
     let query = this.supabase
       .from('cash_ledger')
-      .select(
-        'id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, account_code, entry_type, category, amount, usdt_pair_amount, order_id, owner_account_id, notes, created_by, created_at, deleted_at, deleted_by, deleted_reason, frozen_usdt_rate, frozen_usdt_amount, entry_status, reverses_entry_id, replaced_by_entry_id, revision_id, employee_name, idempotency_key, operation_id, payment_id, execution_id'
-      )
+      .select(CASH_LEDGER_SELECT)
       .is('deleted_at', null)
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -367,6 +403,46 @@ export class SupabaseService {
 
     const { data, error } = await query;
     return { data: (data as CashLedgerEntry[] | null) ?? null, error };
+  }
+
+  async getCashLedgerForOrders(orderIds: string[]): Promise<QueryResult<CashLedgerEntry[]>> {
+    const uniqueIds = [...new Set(orderIds.filter((id) => id.trim().length > 0))];
+    if (uniqueIds.length === 0) {
+      return { data: [], error: null };
+    }
+
+    const entries: CashLedgerEntry[] = [];
+    const idBatchSize = 50;
+    const pageSize = 500;
+
+    for (let batchStart = 0; batchStart < uniqueIds.length; batchStart += idBatchSize) {
+      const orderIdBatch = uniqueIds.slice(batchStart, batchStart + idBatchSize);
+      let offset = 0;
+      let page: CashLedgerEntry[];
+
+      do {
+        const { data, error } = await this.supabase
+          .from('cash_ledger')
+          .select(CASH_LEDGER_SELECT)
+          .is('deleted_at', null)
+          .eq('entry_status', 'ACTIVE')
+          .in('order_id', orderIdBatch)
+          .order('operation_date', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(offset, offset + pageSize - 1);
+
+        if (error) {
+          return { data: null, error };
+        }
+
+        page = (data as CashLedgerEntry[] | null) ?? [];
+        entries.push(...page);
+        offset += pageSize;
+      } while (page.length === pageSize);
+    }
+
+    return { data: entries, error: null };
   }
 
   async createCashEntry(dto: CreateCashEntryDto): Promise<QueryResult<CashLedgerEntry>> {
@@ -630,16 +706,28 @@ export class SupabaseService {
   }
 
   async getOrderProfitability(): Promise<QueryResult<OrderProfitability[]>> {
-    const { data, error } = await this.supabase
-      .from('v_order_profitability')
-      .select(
-        'order_id, operation_date, cutoff_period, voucher_date, processed_date, entered_at, cutoff_id, origin_account, origin_owner_account_id, destination_account, bot_quote_mode, bot_quote_value, amount_received_origin, amount_to_deliver_dest, status, origin_usdt_rate, dest_usdt_rate, usdt_in, usdt_out, gross_profit_usdt, gross_margin_pct, direct_bank_fee_usdt, net_order_profit_usdt, net_order_margin_pct, created_by, created_at'
-      )
-      .order('operation_date', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(200);
+    const pageSize = 500;
+    const orders: OrderProfitability[] = [];
 
-    return { data: (data as OrderProfitability[] | null) ?? null, error };
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.supabase
+        .from('v_order_profitability')
+        .select(ORDER_PROFITABILITY_SELECT)
+        .order('operation_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('order_id', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = (data as OrderProfitability[] | null) ?? [];
+      orders.push(...page);
+      if (page.length < pageSize) {
+        return { data: orders, error: null };
+      }
+    }
   }
 
   async getDailyNetProfit(): Promise<QueryResult<DailyNetProfit[]>> {

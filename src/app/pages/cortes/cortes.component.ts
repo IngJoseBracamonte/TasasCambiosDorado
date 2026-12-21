@@ -6,18 +6,25 @@ import {
   Cutoff,
   CashLedgerEntry,
   formatShortDateTime,
+  getCashCategoryLabel,
   getCutoffStatusLabel,
   getOrderStatusLabel,
   getTodayIsoDate,
+  OwnerAccount,
   RemittanceOrder,
 } from '../../models/accounting.models';
+import {
+  buildOrderMovementRows,
+  summarizeOrderMovementRows,
+} from '../../models/order-financial-detail.models';
 import { ExcelExportService } from '../../services/excel-export.service';
 import { SupabaseService } from '../../services/supabase.service';
+import { OrderFinancialDetailComponent } from '../../shared/order-financial-detail.component';
 
 @Component({
   selector: 'app-cortes',
   standalone: true,
-  imports: [FormsModule, DecimalPipe],
+  imports: [FormsModule, DecimalPipe, OrderFinancialDetailComponent],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -376,6 +383,121 @@ import { SupabaseService } from '../../services/supabase.service';
       <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div class="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
+            <h2 class="font-bold text-slate-800 text-lg">Detalle de ingresos y envíos por orden</h2>
+            <p class="text-xs text-slate-500">
+              Revisa cada ingreso, cuenta receptora, envío parcial y gasto bancario.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filtrar detalle de órdenes por corte"
+              [value]="orderReportCutoffId()"
+              (change)="onOrderReportCutoffChange($event)"
+              class="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+            >
+              <option value="ALL">Todos los cortes</option>
+              <option value="UNASSIGNED">Órdenes sin corte</option>
+              @for (cutoff of cutoffs(); track cutoff.id) {
+                <option [value]="cutoff.id">{{ cutoff.name }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              (click)="loadOrderReport()"
+              [disabled]="orderReportLoading()"
+              class="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {{ orderReportLoading() ? 'Cargando...' : 'Actualizar detalle' }}
+            </button>
+            <button
+              type="button"
+              (click)="exportOrderReportExcel()"
+              [disabled]="orderReportLoading() || reportOrders().length === 0"
+              class="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-sm font-semibold text-white disabled:opacity-50"
+            >
+              Exportar detalle a Excel
+            </button>
+          </div>
+        </div>
+
+        @if (orderReportError()) {
+          <p class="mx-5 mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {{ orderReportError() }}
+          </p>
+        }
+
+        @if (orderReportLoading() && reportOrders().length === 0) {
+          <p class="p-6 text-center text-sm text-slate-500">Cargando movimientos por orden...</p>
+        } @else if (reportOrders().length === 0 && !orderReportError()) {
+          <p class="p-6 text-center text-sm text-slate-500">No hay órdenes para el filtro seleccionado.</p>
+        } @else if (reportOrders().length > 0) {
+          <div class="overflow-x-auto">
+            <table class="min-w-full text-sm text-left">
+              <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-3">Fecha</th>
+                  <th class="px-4 py-3">Ruta</th>
+                  <th class="px-4 py-3 text-right">Ingreso</th>
+                  <th class="px-4 py-3 text-right">A entregar</th>
+                  <th class="px-4 py-3 text-right">Ingreso USDT</th>
+                  <th class="px-4 py-3 text-right">Envíos</th>
+                  <th class="px-4 py-3 text-right">Gastos USDT</th>
+                  <th class="px-4 py-3 text-right">Detalle</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (order of reportOrders(); track order.id) {
+                  <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 whitespace-nowrap text-slate-600">{{ order.operation_date }}</td>
+                    <td class="px-4 py-3 whitespace-nowrap font-medium text-slate-800">
+                      {{ order.origin_account }} → {{ order.destination_account }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-right">
+                      {{ order.amount_received_origin | number: '1.2-8' }} {{ order.origin_account }}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-right">
+                      {{ order.amount_to_deliver_dest | number: '1.2-8' }} {{ order.destination_account }}
+                    </td>
+                    @if (reportOrderSummaries().get(order.id); as summary) {
+                      <td class="px-4 py-3 whitespace-nowrap text-right font-mono">
+                        {{ summary.incomeUsdt | number: '1.2-8' }}
+                      </td>
+                      <td class="px-4 py-3 whitespace-nowrap text-right">{{ summary.payoutCount }}</td>
+                      <td class="px-4 py-3 whitespace-nowrap text-right font-mono">
+                        {{ summary.feeUsdt | number: '1.2-8' }}
+                      </td>
+                    }
+                    <td class="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        (click)="toggleReportOrderDetail(order.id)"
+                        [attr.aria-expanded]="isReportOrderDetailExpanded(order.id)"
+                        class="px-2.5 py-1 rounded-md border border-slate-300 text-xs text-slate-700 hover:bg-slate-50"
+                      >
+                        {{ isReportOrderDetailExpanded(order.id) ? 'Ocultar' : 'Ver detalle' }}
+                      </button>
+                    </td>
+                  </tr>
+                  @if (isReportOrderDetailExpanded(order.id)) {
+                    <tr class="bg-slate-50">
+                      <td colspan="8" class="px-4 py-3">
+                        <app-order-financial-detail
+                          [entries]="reportOrderEntries(order.id)"
+                          [ownerAccounts]="reportOwnerAccounts()"
+                        />
+                      </td>
+                    </tr>
+                  }
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+
+      <section class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
             <h2 class="font-bold text-slate-800 text-lg">Gastos Operativos Sin Asignar</h2>
             <p class="text-xs text-slate-500">
               Salidas VES de recargas, delivery, sueldos y diferencias de avance sin corte.
@@ -498,6 +620,13 @@ export class CortesComponent implements OnInit {
 
   readonly cutoffs = signal<Cutoff[]>([]);
   readonly pendingOrders = signal<RemittanceOrder[]>([]);
+  readonly reportOrders = signal<RemittanceOrder[]>([]);
+  readonly reportLedgerEntries = signal<CashLedgerEntry[]>([]);
+  readonly reportOwnerAccounts = signal<OwnerAccount[]>([]);
+  readonly orderReportCutoffId = signal('ALL');
+  readonly expandedReportOrderIds = signal<Set<string>>(new Set());
+  readonly orderReportLoading = signal(false);
+  readonly orderReportError = signal<string | null>(null);
   readonly unassignedOperatingExpenses = signal<CashLedgerEntry[]>([]);
   readonly selectedOrderIds = signal<Set<string>>(new Set());
   readonly selectedOperatingExpenseIds = signal<Set<string>>(new Set());
@@ -542,8 +671,165 @@ export class CortesComponent implements OnInit {
     );
   });
 
+  readonly reportOrderEntriesById = computed(() => {
+    const entriesById = new Map<string, CashLedgerEntry[]>();
+    for (const entry of this.reportLedgerEntries()) {
+      if (!entry.order_id) continue;
+      const entries = entriesById.get(entry.order_id) ?? [];
+      entries.push(entry);
+      entriesById.set(entry.order_id, entries);
+    }
+    return entriesById;
+  });
+
+  readonly reportOrderSummaries = computed(() => {
+    const summaries = new Map<string, ReturnType<typeof summarizeOrderMovementRows>>();
+    for (const order of this.reportOrders()) {
+      const rows = buildOrderMovementRows(
+        this.reportOrderEntriesById().get(order.id) ?? [],
+        this.reportOwnerAccounts()
+      );
+      summaries.set(order.id, summarizeOrderMovementRows(rows));
+    }
+    return summaries;
+  });
+
   async ngOnInit(): Promise<void> {
-    await this.loadData();
+    await Promise.all([this.loadData(), this.loadOrderReport()]);
+  }
+
+  async loadOrderReport(): Promise<void> {
+    this.orderReportLoading.set(true);
+    this.orderReportError.set(null);
+    this.reportOrders.set([]);
+    this.reportLedgerEntries.set([]);
+
+    try {
+      const cutoffId = this.orderReportCutoffId();
+      const ordersRes = await this.supabase.getAllOrdersForReport({
+        cutoffId: cutoffId !== 'ALL' && cutoffId !== 'UNASSIGNED' ? cutoffId : undefined,
+        onlyUnassigned: cutoffId === 'UNASSIGNED',
+      });
+      if (ordersRes.error) {
+        this.orderReportError.set(`No se pudieron cargar las órdenes: ${ordersRes.error.message}`);
+        return;
+      }
+
+      const orders = ordersRes.data ?? [];
+      const [ledgerRes, ownerAccountsRes] = await Promise.all([
+        this.supabase.getCashLedgerForOrders(orders.map((order) => order.id)),
+        this.supabase.getOwnerAccounts(),
+      ]);
+      if (ledgerRes.error) {
+        this.orderReportError.set(`No se pudieron cargar los movimientos: ${ledgerRes.error.message}`);
+        return;
+      }
+      if (ownerAccountsRes.error) {
+        this.orderReportError.set(`No se pudieron cargar las cuentas receptoras: ${ownerAccountsRes.error.message}`);
+        return;
+      }
+
+      this.reportOrders.set(orders);
+      this.reportLedgerEntries.set(ledgerRes.data ?? []);
+      this.reportOwnerAccounts.set(ownerAccountsRes.data ?? []);
+      this.expandedReportOrderIds.set(new Set());
+    } catch (error: unknown) {
+      this.orderReportError.set(
+        `No se pudo cargar el detalle de órdenes: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.orderReportLoading.set(false);
+    }
+  }
+
+  onOrderReportCutoffChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    this.orderReportCutoffId.set(target.value);
+  }
+
+  reportOrderEntries(orderId: string): CashLedgerEntry[] {
+    return this.reportOrderEntriesById().get(orderId) ?? [];
+  }
+
+  isReportOrderDetailExpanded(orderId: string): boolean {
+    return this.expandedReportOrderIds().has(orderId);
+  }
+
+  toggleReportOrderDetail(orderId: string): void {
+    const expanded = new Set(this.expandedReportOrderIds());
+    if (expanded.has(orderId)) {
+      expanded.delete(orderId);
+    } else {
+      expanded.add(orderId);
+    }
+    this.expandedReportOrderIds.set(expanded);
+  }
+
+  exportOrderReportExcel(): void {
+    const orders = this.reportOrders();
+    if (orders.length === 0) {
+      this.orderReportError.set('No hay órdenes para exportar con el filtro seleccionado.');
+      return;
+    }
+
+    const summaryRows = orders.map((order) => {
+      const movements = buildOrderMovementRows(
+        this.reportOrderEntries(order.id),
+        this.reportOwnerAccounts()
+      );
+      const summary = summarizeOrderMovementRows(movements);
+      const incomeAccounts = [
+        ...new Set(
+          movements
+            .filter((movement) => movement.kind === 'income')
+            .map((movement) => `${movement.accountCode} — ${movement.ownerLabel}`)
+        ),
+      ];
+
+      return {
+        Orden: order.id,
+        Fecha: order.operation_date,
+        Ruta: `${order.origin_account} → ${order.destination_account}`,
+        Estado: getOrderStatusLabel(order.status),
+        'Cuenta(s) receptora(s)': incomeAccounts.join('; ') || 'Sin ingreso registrado',
+        'Ingreso recibido': order.amount_received_origin,
+        'Moneda de ingreso': order.origin_account,
+        'Movimientos de ingreso': summary.incomeCount,
+        'USDT de ingreso congelado': summary.incomeUsdt,
+        'Ingresos sin USDT registrado': summary.incomeMissingUsdtCount,
+        'Monto a entregar': order.amount_to_deliver_dest,
+        'Moneda de entrega': order.destination_account,
+        'Cantidad de envíos': summary.payoutCount,
+        'USDT de envíos congelado': summary.payoutUsdt,
+        'Envíos sin USDT registrado': summary.payoutMissingUsdtCount,
+        'Gastos bancarios USDT congelado': summary.feeUsdt,
+        'Gastos sin USDT registrado': summary.feeMissingUsdtCount,
+        'Gastos sin envío identificable': summary.unlinkedFeeCount,
+      };
+    });
+
+    const movementRows = orders.flatMap((order) =>
+      buildOrderMovementRows(this.reportOrderEntries(order.id), this.reportOwnerAccounts()).map((movement) => ({
+        Orden: order.id,
+        Ruta: `${order.origin_account} → ${order.destination_account}`,
+        Detalle: movement.label,
+        Fecha: movement.operationDate,
+        'Fecha de proceso': movement.processedDate,
+        'Ingresado el': movement.enteredAt,
+        Categoría: getCashCategoryLabel(movement.category),
+        Cuenta: movement.accountCode,
+        'Dueño / Cuenta': movement.ownerLabel,
+        Monto: movement.amount,
+        Moneda: movement.accountCode,
+        'USDT congelados': movement.usdtAmount ?? '',
+        Nota: movement.notes,
+      }))
+    );
+
+    this.excelExport.exportToExcel(`detalle-ordenes-cortes-${getTodayIsoDate()}.xlsx`, [
+      { sheetName: 'Resumen por orden', rows: summaryRows },
+      { sheetName: 'Movimientos', rows: movementRows },
+    ]);
   }
 
   exportCutoffsExcel(): void {

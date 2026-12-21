@@ -3,10 +3,13 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BinanceAccount,
+  CashLedgerEntry,
   DailyNetProfit,
   getClientOperationStatusLabel,
+  getCashCategoryLabel,
   getOrderStatusLabel,
   getRoleLabel,
+  getTodayIsoDate,
   isOwnerAccountCompatible,
   OperationProfitabilityView,
   OrderProfitability,
@@ -14,12 +17,18 @@ import {
   ReportingCutoff,
   roundToDecimals,
 } from '../../models/accounting.models';
+import {
+  buildOrderMovementRows,
+  summarizeOrderMovementRows,
+} from '../../models/order-financial-detail.models';
+import { ExcelExportService } from '../../services/excel-export.service';
 import { SupabaseService } from '../../services/supabase.service';
+import { OrderFinancialDetailComponent } from '../../shared/order-financial-detail.component';
 
 @Component({
   selector: 'app-rentabilidad',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, OrderFinancialDetailComponent],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -194,8 +203,21 @@ import { SupabaseService } from '../../services/supabase.service';
 
       <!-- Tabla Detallada de Ingeniería Inversa por Orden (v_order_profitability) -->
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div class="px-6 py-4 border-b border-slate-200">
-          <h2 class="font-semibold text-slate-800">Ingeniería Inversa por Orden</h2>
+        <div class="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-semibold text-slate-800">Ingeniería Inversa por Orden</h2>
+            <p class="text-xs text-slate-500">
+              Expande una orden para revisar ingresos, cada envío, gastos bancarios y cuenta receptora.
+            </p>
+          </div>
+          <button
+            type="button"
+            (click)="exportOrderDetailsExcel()"
+            [disabled]="loading() || filteredOrderProfit().length === 0"
+            class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition disabled:opacity-50"
+          >
+            Exportar detalle a Excel
+          </button>
         </div>
 
         @if (loading()) {
@@ -220,6 +242,7 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-3 py-3 text-right">Neta Orden</th>
                   <th class="px-3 py-3 text-right">% Neto</th>
                   <th class="px-3 py-3">Estado</th>
+                  <th class="px-3 py-3 text-center">Detalle</th>
                   @if (canEdit()) {
                     <th class="px-3 py-3 text-center">Acciones</th>
                   }
@@ -257,6 +280,16 @@ import { SupabaseService } from '../../services/supabase.service';
                         {{ getOrderStatusLabel(row.status) }}
                       </span>
                     </td>
+                    <td class="px-3 py-2.5 text-center">
+                      <button
+                        type="button"
+                        (click)="toggleOrderDetail(row.order_id)"
+                        class="px-2 py-1 text-xs rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                        [attr.aria-expanded]="isOrderDetailExpanded(row.order_id)"
+                      >
+                        {{ isOrderDetailExpanded(row.order_id) ? 'Ocultar' : 'Ver detalle' }}
+                      </button>
+                    </td>
                     @if (canEdit()) {
                       <td class="px-3 py-2.5 text-center whitespace-nowrap">
                         <div class="inline-flex items-center gap-1.5">
@@ -274,6 +307,16 @@ import { SupabaseService } from '../../services/supabase.service';
                       </td>
                     }
                   </tr>
+                  @if (isOrderDetailExpanded(row.order_id)) {
+                    <tr class="bg-slate-50">
+                      <td [attr.colspan]="canEdit() ? 13 : 12" class="px-3 py-3">
+                        <app-order-financial-detail
+                          [entries]="orderEntries(row.order_id)"
+                          [ownerAccounts]="ownerAccounts()"
+                        />
+                      </td>
+                    </tr>
+                  }
                 }
               </tbody>
             </table>
@@ -513,8 +556,10 @@ import { SupabaseService } from '../../services/supabase.service';
 })
 export class RentabilidadComponent implements OnInit {
   private supabase = inject(SupabaseService);
+  private excelExport = inject(ExcelExportService);
 
   readonly getOrderStatusLabel = getOrderStatusLabel;
+  readonly getCashCategoryLabel = getCashCategoryLabel;
   readonly currentRoleLabel = computed(() => {
     const role = this.currentProfile()?.role;
     return role ? getRoleLabel(role) : '';
@@ -530,6 +575,8 @@ export class RentabilidadComponent implements OnInit {
 
   readonly dailyProfit = signal<DailyNetProfit[]>([]);
   readonly orderProfit = signal<OrderProfitability[]>([]);
+  readonly orderLedger = signal<CashLedgerEntry[]>([]);
+  readonly expandedOrderIds = signal<Set<string>>(new Set());
   readonly cutoffs = signal<ReportingCutoff[]>([]);
   readonly accounts = signal<BinanceAccount[]>([]);
   readonly ownerAccounts = signal<OwnerAccount[]>([]);
@@ -576,6 +623,104 @@ export class RentabilidadComponent implements OnInit {
       return rows;
     }
     return rows.filter((row) => row.cutoff_id === cutoffId);
+  });
+
+  orderEntries(orderId: string): CashLedgerEntry[] {
+    return this.orderLedgerById().get(orderId) ?? [];
+  }
+
+  isOrderDetailExpanded(orderId: string): boolean {
+    return this.expandedOrderIds().has(orderId);
+  }
+
+  toggleOrderDetail(orderId: string): void {
+    const expanded = new Set(this.expandedOrderIds());
+    if (expanded.has(orderId)) {
+      expanded.delete(orderId);
+    } else {
+      expanded.add(orderId);
+    }
+    this.expandedOrderIds.set(expanded);
+  }
+
+  exportOrderDetailsExcel(): void {
+    const orders = this.filteredOrderProfit();
+    if (orders.length === 0) {
+      this.errorMessage.set('No hay órdenes para exportar con el filtro seleccionado.');
+      return;
+    }
+
+    const summaryRows = orders.map((order) => {
+      const entries = this.orderEntries(order.order_id);
+      const details = buildOrderMovementRows(entries, this.ownerAccounts());
+      const summary = summarizeOrderMovementRows(details);
+      const incomeAccounts = [
+        ...new Set(
+          details
+            .filter((movement) => movement.kind === 'income')
+            .map((movement) => `${movement.accountCode} — ${movement.ownerLabel}`)
+        ),
+      ];
+
+      return {
+        Orden: order.order_id,
+        Fecha: order.operation_date,
+        Ruta: `${order.origin_account} → ${order.destination_account}`,
+        Estado: getOrderStatusLabel(order.status),
+        'Ingreso recibido': order.amount_received_origin,
+        'Moneda de ingreso': order.origin_account,
+        'Cuenta(s) de ingreso': incomeAccounts.join('; ') || 'Sin ingreso registrado',
+        'Monto a entregar': order.amount_to_deliver_dest,
+        'Moneda de entrega': order.destination_account,
+        'Movimientos de ingreso': summary.incomeCount,
+        'Ingresos USDT congelados': summary.incomeUsdt,
+        'Ingresos sin USDT registrado': summary.incomeMissingUsdtCount,
+        'Cantidad de envíos': summary.payoutCount,
+        'USDT de envíos': summary.payoutUsdt,
+        'Envíos sin USDT registrado': summary.payoutMissingUsdtCount,
+        'Gastos bancarios': summary.feeCount,
+        'Gastos bancarios USDT congelados': summary.feeUsdt,
+        'Gastos sin USDT registrado': summary.feeMissingUsdtCount,
+        'Gastos sin envío identificable': summary.unlinkedFeeCount,
+        'USDT de entrada oficial': order.usdt_in,
+        'USDT de salida oficial': order.usdt_out,
+        'Utilidad neta oficial USDT': order.net_order_profit_usdt,
+      };
+    });
+
+    const movementRows = orders.flatMap((order) =>
+      buildOrderMovementRows(this.orderEntries(order.order_id), this.ownerAccounts()).map((movement) => ({
+        Orden: order.order_id,
+        Ruta: `${order.origin_account} → ${order.destination_account}`,
+        Detalle: movement.label,
+        Fecha: movement.operationDate,
+        'Fecha de proceso': movement.processedDate,
+        'Ingresado el': movement.enteredAt,
+        Categoría: this.getCashCategoryLabel(movement.category),
+        Cuenta: movement.accountCode,
+        'Dueño / Cuenta': movement.ownerLabel,
+        Monto: movement.amount,
+        Moneda: movement.accountCode,
+        'USDT congelados': movement.usdtAmount ?? '',
+        Nota: movement.notes,
+      }))
+    );
+
+    this.excelExport.exportToExcel(`detalle-ordenes-rentabilidad-${getTodayIsoDate()}.xlsx`, [
+      { sheetName: 'Resumen por orden', rows: summaryRows },
+      { sheetName: 'Movimientos', rows: movementRows },
+    ]);
+  }
+
+  readonly orderLedgerById = computed(() => {
+    const entriesById = new Map<string, CashLedgerEntry[]>();
+    for (const entry of this.orderLedger()) {
+      if (!entry.order_id) continue;
+      const entries = entriesById.get(entry.order_id) ?? [];
+      entries.push(entry);
+      entriesById.set(entry.order_id, entries);
+    }
+    return entriesById;
   });
 
   readonly filteredOperationProfit = computed(() => {
@@ -639,12 +784,29 @@ export class RentabilidadComponent implements OnInit {
         return;
       }
 
+      const accountsError = accountsRes.error ?? ownerAccountsRes.error;
+      if (accountsError) {
+        this.errorMessage.set(`Error cargando cuentas para el detalle de órdenes: ${accountsError.message}`);
+        return;
+      }
+
+      const orders = orderRes.data ?? [];
+      const ledgerRes = await this.supabase.getCashLedgerForOrders(
+        orders.map((order) => order.order_id)
+      );
+      if (ledgerRes.error) {
+        this.errorMessage.set(`Error cargando los movimientos de las órdenes: ${ledgerRes.error.message}`);
+        return;
+      }
+
       this.cutoffs.set(cutoffsRes.data ?? []);
       this.dailyProfit.set(dailyRes.data ?? []);
-      this.orderProfit.set(orderRes.data ?? []);
+      this.orderProfit.set(orders);
+      this.orderLedger.set(ledgerRes.data ?? []);
       this.operationProfit.set(opRes.data ?? []);
       this.accounts.set(accountsRes.data ?? []);
       this.ownerAccounts.set(ownerAccountsRes.data ?? []);
+      this.expandedOrderIds.set(new Set());
     } catch (error: unknown) {
       this.errorMessage.set(
         `Error cargando reportes de rentabilidad: ${error instanceof Error ? error.message : 'Error desconocido'}`
