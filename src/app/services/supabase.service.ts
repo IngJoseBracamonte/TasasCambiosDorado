@@ -1276,7 +1276,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('disbursement_executions')
       .select(
-        'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, created_by, created_at'
+        'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, executed_by, created_at'
       )
       .eq('status', 'ACTIVE')
       .order('execution_date', { ascending: false })
@@ -1294,7 +1294,7 @@ export class SupabaseService {
       const { data, error } = await this.supabase
         .from('disbursement_executions')
         .select(
-          'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, created_by, created_at'
+          'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, executed_by, created_at'
         )
         .eq('status', 'ACTIVE')
         .order('execution_date', { ascending: false })
@@ -1319,7 +1319,7 @@ export class SupabaseService {
     const { data, error } = await this.supabase
       .from('disbursement_executions')
       .select(
-        'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, created_by, created_at'
+        'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, executed_by, created_at'
       )
       .eq('id', executionId)
       .eq('status', 'ACTIVE')

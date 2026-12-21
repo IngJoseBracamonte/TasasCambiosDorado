@@ -987,7 +987,7 @@ export interface DisbursementExecution {
   status: ActiveRecordStatus;
   reverses_execution_id: string | null;
   revision_id: string | null;
-  created_by: string | null;
+  executed_by: string;
   created_at: string;
 }
 
