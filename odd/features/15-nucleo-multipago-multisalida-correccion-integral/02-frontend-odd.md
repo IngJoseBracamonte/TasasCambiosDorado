@@ -117,6 +117,7 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - `/caja` ofrece un filtro visible `Todos / Gastos operativos / Gastos normales`.
 - El modal de edición muestra categorías compatibles con la clasificación original del movimiento: un gasto operativo solo puede corregirse entre categorías operativas; un gasto normal no puede cambiarse a una categoría operativa.
 - `/cortes` permite abrir el movimiento operativo pendiente directamente en `/caja` y editarlo mediante la corrección integral existente.
+- La navegación de edición consulta el movimiento por ID directamente, sin depender del límite/paginación de la tabla de Caja, y muestra el error de consulta si ya no está disponible.
 - El backend sigue siendo autoridad final y el corte cerrado continúa protegido por las reglas contables existentes.
 
 ---

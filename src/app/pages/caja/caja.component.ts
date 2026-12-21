@@ -2529,7 +2529,15 @@ export class CajaComponent implements OnInit {
 
     await this.loadAll();
     if (editEntryId) {
-      const entry = this.ledger().find((row) => row.id === editEntryId);
+      const { data, error } = await this.supabase.getCashLedger({
+        entryId: editEntryId,
+        limit: 1,
+      });
+      if (error) {
+        this.errorMessage.set(`No se pudo cargar el movimiento para editar: ${error.message}`);
+        return;
+      }
+      const entry = data?.[0];
       if (entry) {
         this.openEditModal(entry);
       } else {

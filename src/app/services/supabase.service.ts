@@ -90,6 +90,7 @@ export interface OrdersFilter {
 }
 
 export interface CashLedgerFilter {
+  entryId?: string;
   accountCode?: string;
   ownerAccountId?: string;
   entryType?: CashEntryType;
@@ -325,6 +326,10 @@ export class SupabaseService {
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
       .limit(filters.limit ?? 200);
+
+    if (filters.entryId) {
+      query = query.eq('id', filters.entryId);
+    }
 
     if (!filters.includeReversed) {
       query = query.eq('entry_status', 'ACTIVE');
