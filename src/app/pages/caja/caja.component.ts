@@ -15,11 +15,13 @@ import {
   generateIdempotencyKey,
   getCashCategoryLabel,
   getCashEntryTypeLabel,
+  getEditableCashCategories,
   getCurrentCutoffPeriod,
   getDisbursementStatusLabel,
   getOrderStatusLabel,
   getTodayIsoDate,
   isOwnerAccountCompatible,
+  OPERATING_EXPENSE_CATEGORIES,
   OwnerAccount,
   P2pDirection,
   PaymentBalanceView,
@@ -51,13 +53,6 @@ interface DailyLedgerGroup {
   totalIngresos: number;
   totalEgresos: number;
 }
-
-const OPERATING_EXPENSE_CATEGORIES: readonly CashCategory[] = [
-  'RECARGA_SALDO',
-  'DELIVERY',
-  'PAGO_SUELDO_BS',
-  'DIFERENCIA_AVANCE',
-];
 
 interface NonVesOrderQueueItem {
   order: RemittanceOrder;
@@ -2212,11 +2207,7 @@ export class CajaComponent implements OnInit {
 
   readonly editCategoryOptions = computed<readonly CashCategory[]>(() => {
     const entry = this.editingEntry();
-    if (!entry) return this.validCashCategories;
-    const isOperating = OPERATING_EXPENSE_CATEGORIES.includes(entry.category);
-    return isOperating
-      ? OPERATING_EXPENSE_CATEGORIES
-      : this.validCashCategories.filter((category) => !OPERATING_EXPENSE_CATEGORIES.includes(category));
+    return entry ? getEditableCashCategories(entry.category) : this.validCashCategories;
   });
 
   readonly editingEntry = signal<CashLedgerEntry | null>(null);
@@ -2516,6 +2507,20 @@ export class CajaComponent implements OnInit {
   async ngOnInit(): Promise<void> {
     this.selectedOwnerAccountId.set(this.route.snapshot.queryParamMap.get('ownerAccountId'));
     const editEntryId = this.route.snapshot.queryParamMap.get('editEntryId');
+    const requestedTab = this.route.snapshot.queryParamMap.get('tab');
+    const universalDisbursementId = this.route.snapshot.queryParamMap.get(
+      'universalDisbursementId'
+    );
+    const correctionPaymentId = this.route.snapshot.queryParamMap.get('correctionPaymentId');
+    const correctionDisbursementId = this.route.snapshot.queryParamMap.get(
+      'correctionDisbursementId'
+    );
+    const correctionExecutionId = this.route.snapshot.queryParamMap.get(
+      'correctionExecutionId'
+    );
+    if (requestedTab === 'universal' || requestedTab === 'integral') {
+      this.activeTab.set(requestedTab);
+    }
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -2544,6 +2549,104 @@ export class CajaComponent implements OnInit {
         this.errorMessage.set('El movimiento operativo ya no está disponible para editar.');
       }
     }
+    if (universalDisbursementId) {
+      await this.openPreselectedUniversalDisbursement(universalDisbursementId);
+    } else if (correctionPaymentId) {
+      await this.openPreselectedCorrectionPayment(correctionPaymentId);
+    } else if (correctionDisbursementId) {
+      await this.openPreselectedCorrectionDisbursement(correctionDisbursementId);
+    } else if (correctionExecutionId) {
+      await this.openPreselectedCorrectionExecution(correctionExecutionId);
+    }
+  }
+
+  private async openPreselectedUniversalDisbursement(disbursementId: string): Promise<void> {
+    this.activeTab.set('universal');
+    const { data, error } = await this.supabase.getDisbursementQueue({
+      disbursementId,
+      onlyPending: true,
+      limit: 1,
+    });
+    if (error) {
+      this.errorMessage.set(`No se pudo cargar la salida para ejecutar: ${error.message}`);
+      return;
+    }
+    const item = data?.[0];
+    if (!item) {
+      this.errorMessage.set('La salida ya no está pendiente de ejecución.');
+      return;
+    }
+    this.universalQueue.set([
+      item,
+      ...this.universalQueue().filter((queued) => queued.disbursement_id !== item.disbursement_id),
+    ]);
+    this.selectUniversalItem(item);
+  }
+
+  private async openPreselectedCorrectionPayment(paymentId: string): Promise<void> {
+    this.activeTab.set('integral');
+    this.integralMode.set('payment');
+    const { data, error } = await this.supabase.getPaymentBalances({
+      paymentId,
+      onlyActive: true,
+      limit: 1,
+    });
+    if (error) {
+      this.errorMessage.set(`No se pudo cargar el pago para corregir: ${error.message}`);
+      return;
+    }
+    const payment = data?.[0];
+    if (!payment) {
+      this.errorMessage.set('El pago ya no está activo para corregir.');
+      return;
+    }
+    this.allActivePayments.set([
+      payment,
+      ...this.allActivePayments().filter((item) => item.payment_id !== payment.payment_id),
+    ]);
+    this.onSelectIntegralPayment(payment.payment_id);
+  }
+
+  private async openPreselectedCorrectionDisbursement(disbursementId: string): Promise<void> {
+    this.activeTab.set('integral');
+    this.integralMode.set('disbursement');
+    const { data, error } = await this.supabase.getDisbursementQueue({
+      disbursementId,
+      limit: 1,
+    });
+    if (error) {
+      this.errorMessage.set(`No se pudo cargar la salida para corregir: ${error.message}`);
+      return;
+    }
+    const disbursement = data?.[0];
+    if (!disbursement) {
+      this.errorMessage.set('La salida ya no está disponible para corregir.');
+      return;
+    }
+    this.universalQueue.set([
+      disbursement,
+      ...this.universalQueue().filter((item) => item.disbursement_id !== disbursement.disbursement_id),
+    ]);
+    this.onSelectIntegralDisbursement(disbursement.disbursement_id);
+  }
+
+  private async openPreselectedCorrectionExecution(executionId: string): Promise<void> {
+    this.activeTab.set('integral');
+    this.integralMode.set('execution');
+    const { data, error } = await this.supabase.getDisbursementExecutionById(executionId);
+    if (error) {
+      this.errorMessage.set(`No se pudo cargar la ejecución para corregir: ${error.message}`);
+      return;
+    }
+    if (!data) {
+      this.errorMessage.set('La ejecución ya no está activa para corregir.');
+      return;
+    }
+    this.recentExecutions.set([
+      data,
+      ...this.recentExecutions().filter((item) => item.id !== data.id),
+    ]);
+    this.onSelectIntegralExecution(data.id);
   }
 
   onCurrencyFilterChange(event: Event): void {

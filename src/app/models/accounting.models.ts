@@ -14,6 +14,15 @@ export type BsOutflowCategory =
   | 'PRESTAMO'
   | 'PAGO_SOLICITADO';
 
+export const BS_OUTFLOW_CATEGORIES: readonly BsOutflowCategory[] = [
+  'RECARGA_SALDO',
+  'DELIVERY',
+  'PAGO_SUELDO_BS',
+  'DIFERENCIA_AVANCE',
+  'PRESTAMO',
+  'PAGO_SOLICITADO',
+];
+
 export type OrderStatus = 'PENDING' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
 
 export type ReceivableStatus = 'NOT_APPLICABLE' | 'PENDING' | 'COLLECTED';
@@ -860,6 +869,25 @@ export const VALID_CASH_LEDGER_CATEGORIES: readonly CashCategory[] = [
   'TRASPASO_CUENTA',
   'AJUSTE',
 ];
+
+export const OPERATING_EXPENSE_CATEGORIES: readonly CashCategory[] = [
+  'RECARGA_SALDO',
+  'DELIVERY',
+  'PAGO_SUELDO_BS',
+  'DIFERENCIA_AVANCE',
+];
+
+export function getEditableCashCategories(category: CashCategory): readonly CashCategory[] {
+  if (BS_OUTFLOW_CATEGORIES.some((outflowCategory) => outflowCategory === category)) {
+    return BS_OUTFLOW_CATEGORIES;
+  }
+  if (OPERATING_EXPENSE_CATEGORIES.includes(category)) {
+    return OPERATING_EXPENSE_CATEGORIES;
+  }
+  return VALID_CASH_LEDGER_CATEGORIES.filter(
+    (validCategory) => !OPERATING_EXPENSE_CATEGORIES.includes(validCategory)
+  );
+}
 
 export interface ClientOperation {
   id: string;

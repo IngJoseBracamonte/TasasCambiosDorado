@@ -103,6 +103,7 @@ export interface CashLedgerFilter {
   categories?: CashCategory[];
   includeReversed?: boolean;
   limit?: number;
+  offset?: number;
 }
 
 const CASH_LEDGER_SELECT =
@@ -361,7 +362,14 @@ export class SupabaseService {
       .is('deleted_at', null)
       .order('operation_date', { ascending: false })
       .order('created_at', { ascending: false })
-      .limit(filters.limit ?? 200);
+      .order('id', { ascending: false });
+
+    const limit = filters.limit ?? 200;
+    if (filters.offset !== undefined) {
+      query = query.range(filters.offset, filters.offset + limit - 1);
+    } else {
+      query = query.limit(limit);
+    }
 
     if (filters.entryId) {
       query = query.eq('id', filters.entryId);
@@ -403,6 +411,30 @@ export class SupabaseService {
 
     const { data, error } = await query;
     return { data: (data as CashLedgerEntry[] | null) ?? null, error };
+  }
+
+  async getAllCashLedger(
+    filters: Omit<CashLedgerFilter, 'limit' | 'offset'> = {}
+  ): Promise<QueryResult<CashLedgerEntry[]>> {
+    const pageSize = 500;
+    const entries: CashLedgerEntry[] = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.getCashLedger({
+        ...filters,
+        limit: pageSize,
+        offset,
+      });
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = data ?? [];
+      entries.push(...page);
+      if (page.length < pageSize) {
+        return { data: entries, error: null };
+      }
+    }
   }
 
   async getCashLedgerForOrders(orderIds: string[]): Promise<QueryResult<CashLedgerEntry[]>> {
@@ -1103,8 +1135,10 @@ export class SupabaseService {
   async getPaymentBalances(filters: {
     verificationStatus?: PaymentVerificationStatus;
     operationId?: string;
+    paymentId?: string;
     onlyActive?: boolean;
     limit?: number;
+    offset?: number;
   } = {}): Promise<QueryResult<PaymentBalanceView[]>> {
     let query = this.supabase
       .from('v_payment_balances')
@@ -1112,7 +1146,7 @@ export class SupabaseService {
         'payment_id, operation_id, operation_code, currency_code, owner_account_id, owner_account_name, owner_name, amount_received, accounting_usdt_rate, usdt_equivalent, verification_status, verified_by, verified_at, voucher_reference, payment_date, voucher_date, status, allocated_amount, allocated_usdt, available_amount, available_usdt'
       )
       .order('payment_date', { ascending: false })
-      .limit(filters.limit ?? 150);
+      .order('payment_id', { ascending: false });
 
     if (filters.onlyActive !== false) {
       query = query.eq('status', 'ACTIVE');
@@ -1123,15 +1157,59 @@ export class SupabaseService {
     if (filters.operationId) {
       query = query.eq('operation_id', filters.operationId);
     }
+    if (filters.paymentId) {
+      query = query.eq('payment_id', filters.paymentId);
+    }
+
+    const limit = filters.limit ?? 150;
+    if (filters.offset !== undefined) {
+      query = query.range(filters.offset, filters.offset + limit - 1);
+    } else {
+      query = query.limit(limit);
+    }
 
     const { data, error } = await query;
     return { data: (data as PaymentBalanceView[] | null) ?? null, error };
   }
 
+  async getAllPaymentBalances(
+    filters: Omit<
+      {
+        verificationStatus?: PaymentVerificationStatus;
+        operationId?: string;
+        paymentId?: string;
+        onlyActive?: boolean;
+      },
+      'paymentId'
+    > = {}
+  ): Promise<QueryResult<PaymentBalanceView[]>> {
+    const pageSize = 500;
+    const payments: PaymentBalanceView[] = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.getPaymentBalances({
+        ...filters,
+        limit: pageSize,
+        offset,
+      });
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = data ?? [];
+      payments.push(...page);
+      if (page.length < pageSize) {
+        return { data: payments, error: null };
+      }
+    }
+  }
+
   async getDisbursementQueue(filters: {
     destCurrency?: string;
     onlyPending?: boolean;
+    disbursementId?: string;
     limit?: number;
+    offset?: number;
   } = {}): Promise<QueryResult<DisbursementQueueItem[]>> {
     let query = this.supabase
       .from('v_disbursement_queue')
@@ -1140,7 +1218,7 @@ export class SupabaseService {
       )
       .order('operation_date', { ascending: false })
       .order('requested_at', { ascending: false })
-      .limit(filters.limit ?? 150);
+      .order('disbursement_id', { ascending: false });
 
     if (filters.destCurrency) {
       query = query.eq('dest_currency', filters.destCurrency);
@@ -1148,9 +1226,50 @@ export class SupabaseService {
     if (filters.onlyPending) {
       query = query.in('status', ['PENDING', 'PARTIAL']);
     }
+    if (filters.disbursementId) {
+      query = query.eq('disbursement_id', filters.disbursementId);
+    }
+
+    const limit = filters.limit ?? 150;
+    if (filters.offset !== undefined) {
+      query = query.range(filters.offset, filters.offset + limit - 1);
+    } else {
+      query = query.limit(limit);
+    }
 
     const { data, error } = await query;
     return { data: (data as DisbursementQueueItem[] | null) ?? null, error };
+  }
+
+  async getAllDisbursementQueue(
+    filters: Omit<
+      {
+        destCurrency?: string;
+        onlyPending?: boolean;
+        disbursementId?: string;
+      },
+      'disbursementId'
+    > = {}
+  ): Promise<QueryResult<DisbursementQueueItem[]>> {
+    const pageSize = 500;
+    const disbursements: DisbursementQueueItem[] = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.getDisbursementQueue({
+        ...filters,
+        limit: pageSize,
+        offset,
+      });
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = data ?? [];
+      disbursements.push(...page);
+      if (page.length < pageSize) {
+        return { data: disbursements, error: null };
+      }
+    }
   }
 
   async getDisbursementExecutions(limit = 100): Promise<QueryResult<DisbursementExecution[]>> {
@@ -1167,6 +1286,48 @@ export class SupabaseService {
     return { data: (data as DisbursementExecution[] | null) ?? null, error };
   }
 
+  async getAllDisbursementExecutions(): Promise<QueryResult<DisbursementExecution[]>> {
+    const pageSize = 500;
+    const executions: DisbursementExecution[] = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.supabase
+        .from('disbursement_executions')
+        .select(
+          'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, created_by, created_at'
+        )
+        .eq('status', 'ACTIVE')
+        .order('execution_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = (data as DisbursementExecution[] | null) ?? [];
+      executions.push(...page);
+      if (page.length < pageSize) {
+        return { data: executions, error: null };
+      }
+    }
+  }
+
+  async getDisbursementExecutionById(
+    executionId: string
+  ): Promise<QueryResult<DisbursementExecution>> {
+    const { data, error } = await this.supabase
+      .from('disbursement_executions')
+      .select(
+        'id, disbursement_id, paid_from_currency, paid_from_owner_account_id, debited_amount, delivered_currency, delivered_amount, effective_rate, debited_usdt_equivalent, fee_amount, fee_currency, fee_usdt_equivalent, execution_date, bank_or_blockchain_ref, cash_ledger_entry_id, fee_ledger_entry_id, idempotency_key, status, reverses_execution_id, revision_id, created_by, created_at'
+      )
+      .eq('id', executionId)
+      .eq('status', 'ACTIVE')
+      .maybeSingle();
+
+    return { data: (data as DisbursementExecution | null) ?? null, error };
+  }
+
   async getOperationProfitability(limit = 200): Promise<QueryResult<OperationProfitabilityView[]>> {
     const { data, error } = await this.supabase
       .from('v_operation_profitability')
@@ -1177,6 +1338,31 @@ export class SupabaseService {
       .limit(limit);
 
     return { data: (data as OperationProfitabilityView[] | null) ?? null, error };
+  }
+
+  async getAllOperationProfitability(): Promise<QueryResult<OperationProfitabilityView[]>> {
+    const pageSize = 500;
+    const operations: OperationProfitabilityView[] = [];
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await this.supabase
+        .from('v_operation_profitability')
+        .select(
+          'operation_id, operation_code, operation_date, cutoff_period, cutoff_id, client_name, status, reconciliation_status, legacy_order_id, received_usdt, allocated_usdt, unallocated_usdt, executed_cost_usdt, bank_fees_usdt, gross_profit_usdt, net_profit_usdt, net_margin_pct'
+        )
+        .order('operation_date', { ascending: false })
+        .order('operation_code', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+      if (error) {
+        return { data: null, error };
+      }
+
+      const page = (data as OperationProfitabilityView[] | null) ?? [];
+      operations.push(...page);
+      if (page.length < pageSize) {
+        return { data: operations, error: null };
+      }
+    }
   }
 
   async getFinancialRevisions(limit = 100): Promise<QueryResult<FinancialRevision[]>> {

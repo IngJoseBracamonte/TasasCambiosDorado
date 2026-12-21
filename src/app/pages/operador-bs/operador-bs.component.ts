@@ -1,7 +1,9 @@
 import { CommonModule } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import {
+  BS_OUTFLOW_CATEGORIES,
   BsOutflowCategory,
   CashLedgerEntry,
   DisbursementQueueItem,
@@ -17,21 +19,21 @@ import { SupabaseService } from '../../services/supabase.service';
 @Component({
   selector: 'app-operador-bs',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RouterLink],
   template: `
     <div class="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 class="text-2xl font-bold text-slate-800">Bandeja Operador Bs (VES)</h1>
           <p class="text-sm text-slate-500">
-            Cola de salidas destino VES con cuenta origen visible, verificación bancaria y registro de salidas operativas.
+            Cola de pagos destino VES y registro de egresos en Bs, incluyendo pagos solicitados y préstamos.
           </p>
         </div>
 
         <button
           type="button"
           (click)="loadQueue()"
-          [disabled]="loading()"
+          [disabled]="loading() || outflowHistoryLoading()"
           class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium transition disabled:opacity-50"
         >
           {{ loading() ? 'Actualizando...' : 'Actualizar Cola' }}
@@ -304,10 +306,10 @@ import { SupabaseService } from '../../services/supabase.service';
         </div>
       </div>
 
-      <!-- Registro de Salidas Operativas en Bs -->
+      <!-- Registro de egresos en Bs -->
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-4">
         <div>
-          <h2 class="text-lg font-semibold text-slate-800">Registrar Salida Operativa en Bs</h2>
+          <h2 class="text-lg font-semibold text-slate-800">Registrar Egreso en Bs</h2>
           <p class="text-sm text-slate-500">
             Registra recargas, delivery, sueldos en Bs (indicando el empleado), diferencias, préstamos o pagos solicitados.
           </p>
@@ -426,18 +428,46 @@ import { SupabaseService } from '../../services/supabase.service';
         </form>
       </div>
 
-      <!-- Historial Reciente de Salidas Operativas en Bs -->
+      <!-- Historial de salidas del Operador Bs -->
       <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 class="font-semibold text-slate-800">Historial Reciente de Salidas Operativas (VES)</h2>
-          <span class="text-xs text-slate-500">{{ recentOutflows().length }} registros</span>
+        <div class="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-semibold text-slate-800">Historial de Préstamos, Pagos Solicitados y Salidas (VES)</h2>
+            <p class="text-xs text-slate-500">
+              Incluye todas las categorías de salida Bs y permite localizar registros mal clasificados.
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <label for="outflow-history-category" class="sr-only">Filtrar historial por categoría</label>
+            <select
+              id="outflow-history-category"
+              [value]="selectedOutflowCategory()"
+              (change)="onOutflowCategoryChange($event)"
+              [disabled]="outflowHistoryLoading()"
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 disabled:opacity-50"
+            >
+              <option value="ALL">Todas las categorías</option>
+              @for (category of outflowCategories; track category) {
+                <option [value]="category">{{ getCashCategoryLabel(category) }}</option>
+              }
+            </select>
+            <span class="text-xs text-slate-500">{{ recentOutflows().length }} registros</span>
+          </div>
         </div>
 
-        @if (recentOutflows().length === 0) {
+        @if (outflowHistoryError()) {
+          <p class="mx-5 mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+            {{ outflowHistoryError() }}
+          </p>
+        }
+
+        @if (outflowHistoryLoading() && recentOutflows().length === 0) {
+          <div class="p-6 text-center text-sm text-slate-500">Cargando historial completo...</div>
+        } @else if (recentOutflows().length === 0 && !outflowHistoryError()) {
           <div class="p-6 text-center text-sm text-slate-500">
-            No hay salidas operativas registradas recientemente.
+            No hay salidas registradas para la categoría seleccionada.
           </div>
-        } @else {
+        } @else if (recentOutflows().length > 0) {
           <div class="overflow-x-auto">
             <table class="w-full text-sm text-left">
               <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs">
@@ -448,6 +478,9 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-4 py-3 text-right">Monto (VES)</th>
                   <th class="px-4 py-3">Comentario</th>
                   <th class="px-4 py-3">Estado</th>
+                  @if (canOverride()) {
+                    <th class="px-4 py-3 text-right">Acciones</th>
+                  }
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-200">
@@ -471,6 +504,21 @@ import { SupabaseService } from '../../services/supabase.service';
                         </span>
                       }
                     </td>
+                    @if (canOverride()) {
+                      <td class="px-4 py-3 text-right">
+                        @if (entry.entry_status === 'ACTIVE') {
+                          <a
+                            [routerLink]="['/caja']"
+                            [queryParams]="{ editEntryId: entry.id }"
+                            class="inline-flex px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium"
+                          >
+                            Corregir
+                          </a>
+                        } @else {
+                          <span class="text-xs text-slate-400">—</span>
+                        }
+                      </td>
+                    }
                   </tr>
                 }
               </tbody>
@@ -487,18 +535,14 @@ export class OperadorBsComponent implements OnInit {
   readonly getCashCategoryLabel = getCashCategoryLabel;
   readonly getDisbursementStatusLabel = getDisbursementStatusLabel;
 
-  readonly outflowCategories: readonly BsOutflowCategory[] = [
-    'RECARGA_SALDO',
-    'DELIVERY',
-    'PAGO_SUELDO_BS',
-    'DIFERENCIA_AVANCE',
-    'PRESTAMO',
-    'PAGO_SOLICITADO',
-  ];
+  readonly outflowCategories: readonly BsOutflowCategory[] = BS_OUTFLOW_CATEGORIES;
 
   readonly queueItems = signal<DisbursementQueueItem[]>([]);
   readonly ownerAccounts = signal<OwnerAccount[]>([]);
   readonly recentOutflows = signal<CashLedgerEntry[]>([]);
+  readonly selectedOutflowCategory = signal<'ALL' | BsOutflowCategory>('ALL');
+  readonly outflowHistoryLoading = signal(false);
+  readonly outflowHistoryError = signal('');
   readonly selectedDisbursementId = signal<string | null>(null);
 
   readonly payoutOwnerAccountId = signal<string>('');
@@ -550,30 +594,23 @@ export class OperadorBsComponent implements OnInit {
   async loadQueue(): Promise<void> {
     this.loading.set(true);
     this.errorMessage.set('');
+    const outflowHistoryRequest = this.loadOutflowHistory();
 
-    const [queueRes, ownersRes, outflowsRes] = await Promise.all([
+    const [queueRes, ownersRes] = await Promise.all([
       this.supabase.getDisbursementQueue({ destCurrency: 'VES', onlyPending: true, limit: 150 }),
       this.supabase.getOwnerAccounts(),
-      this.supabase.getCashLedger({
-        accountCode: 'VES',
-        categories: [...this.outflowCategories],
-        includeReversed: true,
-        limit: 40,
-      }),
     ]);
 
     this.loading.set(false);
 
     if (queueRes.error) {
       this.errorMessage.set(`Error cargando cola VES: ${queueRes.error.message}`);
+      await outflowHistoryRequest;
       return;
     }
 
     this.queueItems.set(queueRes.data ?? []);
     this.ownerAccounts.set(ownersRes.data ?? []);
-    this.recentOutflows.set(
-      (outflowsRes.data ?? []).filter((e) => e.entry_status !== 'REVERSAL_ENTRY')
-    );
 
     const active = this.activeQueue();
     if (active.length > 0) {
@@ -584,6 +621,46 @@ export class OperadorBsComponent implements OnInit {
     } else {
       this.selectedDisbursementId.set(null);
     }
+
+    await outflowHistoryRequest;
+  }
+
+  async loadOutflowHistory(): Promise<void> {
+    this.outflowHistoryLoading.set(true);
+    this.outflowHistoryError.set('');
+    this.recentOutflows.set([]);
+    const selectedCategory = this.selectedOutflowCategory();
+    const categories =
+      selectedCategory === 'ALL' ? [...this.outflowCategories] : [selectedCategory];
+
+    try {
+      const { data, error } = await this.supabase.getAllCashLedger({
+        accountCode: 'VES',
+        categories,
+        includeReversed: true,
+      });
+      if (error) {
+        this.outflowHistoryError.set(`Error cargando el historial de salidas: ${error.message}`);
+        return;
+      }
+
+      this.recentOutflows.set(
+        (data ?? []).filter((entry) => entry.entry_status !== 'REVERSAL_ENTRY')
+      );
+    } catch (error: unknown) {
+      this.outflowHistoryError.set(
+        `Error cargando el historial de salidas: ${error instanceof Error ? error.message : 'Error desconocido'}`
+      );
+    } finally {
+      this.outflowHistoryLoading.set(false);
+    }
+  }
+
+  onOutflowCategoryChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    const category = this.outflowCategories.find((item) => item === value);
+    this.selectedOutflowCategory.set(category ?? 'ALL');
+    void this.loadOutflowHistory();
   }
 
   selectItem(item: DisbursementQueueItem): void {
@@ -679,7 +756,7 @@ export class OperadorBsComponent implements OnInit {
 
     const ownerAccountId = this.outflowOwnerAccountId();
     if (!ownerAccountId) {
-      this.errorMessage.set('Selecciona una cuenta VES para la salida operativa.');
+      this.errorMessage.set('Selecciona una cuenta VES para el egreso.');
       return;
     }
 
@@ -691,7 +768,7 @@ export class OperadorBsComponent implements OnInit {
 
     const notes = this.outflowNotes().trim();
     if (!notes) {
-      this.errorMessage.set('El comentario es obligatorio para registrar una salida operativa.');
+      this.errorMessage.set('El comentario es obligatorio para registrar el egreso.');
       return;
     }
 
@@ -715,7 +792,7 @@ export class OperadorBsComponent implements OnInit {
     }
 
     this.successMessage.set(
-      `Salida operativa (${getCashCategoryLabel(this.outflowCategory())}) por ${amount} VES registrada correctamente.`
+      `Egreso (${getCashCategoryLabel(this.outflowCategory())}) por ${amount} VES registrado correctamente.`
     );
     this.outflowAmount.set(0);
     this.outflowEmployeeName.set('');
