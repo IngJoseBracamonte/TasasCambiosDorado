@@ -1,6 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import {
   Cutoff,
   CashLedgerEntry,
@@ -447,6 +448,7 @@ import { SupabaseService } from '../../services/supabase.service';
                   <th class="px-4 py-3">Categoría</th>
                   <th class="px-4 py-3 text-right">Monto</th>
                   <th class="px-4 py-3">Nota</th>
+                  <th class="px-4 py-3 text-right">Acción</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
@@ -470,6 +472,15 @@ import { SupabaseService } from '../../services/supabase.service';
                       {{ expense.amount | number: '1.2-4' }} {{ expense.account_code }}
                     </td>
                     <td class="px-4 py-3 text-slate-500">{{ expense.notes || '—' }}</td>
+                    <td class="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        (click)="editOperatingExpense(expense)"
+                        class="px-2.5 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-medium transition"
+                      >
+                        Editar
+                      </button>
+                    </td>
                   </tr>
                 }
               </tbody>
@@ -483,6 +494,7 @@ import { SupabaseService } from '../../services/supabase.service';
 export class CortesComponent implements OnInit {
   private supabase = inject(SupabaseService);
   private excelExport = inject(ExcelExportService);
+  private router = inject(Router);
 
   readonly cutoffs = signal<Cutoff[]>([]);
   readonly pendingOrders = signal<RemittanceOrder[]>([]);
@@ -674,6 +686,12 @@ export class CortesComponent implements OnInit {
 
   isOperatingExpenseSelected(expenseId: string): boolean {
     return this.selectedOperatingExpenseIds().has(expenseId);
+  }
+
+  editOperatingExpense(expense: CashLedgerEntry): void {
+    void this.router.navigate(['/caja'], {
+      queryParams: { editEntryId: expense.id },
+    });
   }
 
   toggleOperatingExpense(expenseId: string): void {

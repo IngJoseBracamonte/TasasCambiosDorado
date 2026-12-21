@@ -52,6 +52,13 @@ interface DailyLedgerGroup {
   totalEgresos: number;
 }
 
+const OPERATING_EXPENSE_CATEGORIES: readonly CashCategory[] = [
+  'RECARGA_SALDO',
+  'DELIVERY',
+  'PAGO_SUELDO_BS',
+  'DIFERENCIA_AVANCE',
+];
+
 interface NonVesOrderQueueItem {
   order: RemittanceOrder;
   paidAmount: number;
@@ -1830,6 +1837,18 @@ interface NonVesOrderQueueItem {
                 <option [value]="acc.code">{{ acc.code }}</option>
               }
             </select>
+
+            <label for="expense-filter" class="text-xs font-medium text-slate-600">Tipo de gasto:</label>
+            <select
+              id="expense-filter"
+              [value]="selectedExpenseFilter()"
+              (change)="onExpenseFilterChange($event)"
+              class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700"
+            >
+              <option value="ALL">Todos los movimientos</option>
+              <option value="OPERATING">Gastos operativos</option>
+              <option value="NORMAL">Gastos normales</option>
+            </select>
           </div>
         </div>
 
@@ -2024,8 +2043,9 @@ interface NonVesOrderQueueItem {
                 <input
                   type="date"
                   [ngModel]="editVoucherDate()"
-                  (ngModelChange)="editVoucherDate.set($event)"
                   name="editVoucherDate"
+                  readonly
+                  title="La fecha de comprobante se conserva para auditoría"
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
                 />
               </div>
@@ -2035,8 +2055,9 @@ interface NonVesOrderQueueItem {
                 <input
                   type="date"
                   [ngModel]="editProcessedDate()"
-                  (ngModelChange)="editProcessedDate.set($event)"
                   name="editProcessedDate"
+                  readonly
+                  title="La fecha de proceso se conserva para auditoría"
                   class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
                 />
               </div>
@@ -2050,7 +2071,7 @@ interface NonVesOrderQueueItem {
                 name="editCategory"
                 class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
               >
-                @for (cat of validCashCategories; track cat) {
+                @for (cat of editCategoryOptions(); track cat) {
                   <option [value]="cat">{{ getCashCategoryLabel(cat) }}</option>
                 }
               </select>
@@ -2175,6 +2196,7 @@ export class CajaComponent implements OnInit {
   readonly pendingControlReceivables = signal<RemittanceOrder[]>([]);
   readonly selectedControlReceivableId = signal<string | null>(null);
   readonly selectedCurrencyFilter = signal<string>('ALL');
+  readonly selectedExpenseFilter = signal<'ALL' | 'OPERATING' | 'NORMAL'>('ALL');
   readonly selectedOwnerAccountId = signal<string | null>(null);
 
   readonly loading = signal(false);
@@ -2186,6 +2208,15 @@ export class CajaComponent implements OnInit {
   readonly isAdminOrControl = computed(() => {
     const role = this.supabase.currentProfile()?.role;
     return role === 'admin' || role === 'operador_control';
+  });
+
+  readonly editCategoryOptions = computed<readonly CashCategory[]>(() => {
+    const entry = this.editingEntry();
+    if (!entry) return this.validCashCategories;
+    const isOperating = OPERATING_EXPENSE_CATEGORIES.includes(entry.category);
+    return isOperating
+      ? OPERATING_EXPENSE_CATEGORIES
+      : this.validCashCategories.filter((category) => !OPERATING_EXPENSE_CATEGORIES.includes(category));
   });
 
   readonly editingEntry = signal<CashLedgerEntry | null>(null);
@@ -2417,11 +2448,15 @@ export class CajaComponent implements OnInit {
 
   readonly filteredLedger = computed(() => {
     const filter = this.selectedCurrencyFilter();
+    const expenseFilter = this.selectedExpenseFilter();
     const entries = this.ledger();
-    if (filter === 'ALL') {
-      return entries;
-    }
-    return entries.filter((entry) => entry.account_code === filter);
+    return entries.filter((entry) => {
+      if (filter !== 'ALL' && entry.account_code !== filter) return false;
+      if (expenseFilter === 'ALL') return true;
+      if (entry.entry_type !== 'EGRESO') return false;
+      const isOperating = OPERATING_EXPENSE_CATEGORIES.includes(entry.category);
+      return expenseFilter === 'OPERATING' ? isOperating : !isOperating;
+    });
   });
 
   readonly groupedLedger = computed<DailyLedgerGroup[]>(() => {
@@ -2480,6 +2515,7 @@ export class CajaComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     this.selectedOwnerAccountId.set(this.route.snapshot.queryParamMap.get('ownerAccountId'));
+    const editEntryId = this.route.snapshot.queryParamMap.get('editEntryId');
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -2492,11 +2528,27 @@ export class CajaComponent implements OnInit {
       });
 
     await this.loadAll();
+    if (editEntryId) {
+      const entry = this.ledger().find((row) => row.id === editEntryId);
+      if (entry) {
+        this.openEditModal(entry);
+      } else {
+        this.errorMessage.set('El movimiento operativo ya no está disponible para editar.');
+      }
+    }
   }
 
   onCurrencyFilterChange(event: Event): void {
     const target = event.target as HTMLSelectElement;
     this.selectedCurrencyFilter.set(target.value);
+  }
+
+  onExpenseFilterChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    const value = target.value;
+    this.selectedExpenseFilter.set(
+      value === 'OPERATING' || value === 'NORMAL' ? value : 'ALL'
+    );
   }
 
   async onOwnerAccountFilterChange(event: Event): Promise<void> {

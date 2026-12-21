@@ -111,6 +111,14 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - [x] **CA-FE-06:** `/cierre-caja` edita saldo de apertura vía `correct_owner_account_opening_balance` con motivo obligatorio y muestra historial de apertura; `/rentabilidad` corrige el bug de `p_clear_owner_account` y muestra `v_operation_profitability`; `/cortes` muestra `snapshot_operating_expenses_usdt`; `/audit` humaniza `financial_revisions`, `✅` y reversiones.
 - [x] **CA-FE-07:** `npm run build` compila con 0 errores.
 
+### 5.6 Corrección Solicitada: Separación y Edición de Gastos
+- Las categorías operativas son exclusivamente `RECARGA_SALDO`, `DELIVERY`, `PAGO_SUELDO_BS` y `DIFERENCIA_AVANCE`.
+- Las demás categorías disponibles para movimientos normales permanecen fuera de la clasificación operativa.
+- `/caja` ofrece un filtro visible `Todos / Gastos operativos / Gastos normales`.
+- El modal de edición muestra categorías compatibles con la clasificación original del movimiento: un gasto operativo solo puede corregirse entre categorías operativas; un gasto normal no puede cambiarse a una categoría operativa.
+- `/cortes` permite abrir el movimiento operativo pendiente directamente en `/caja` y editarlo mediante la corrección integral existente.
+- El backend sigue siendo autoridad final y el corte cerrado continúa protegido por las reglas contables existentes.
+
 ---
 
 ## Stage 6 — Implement (Implementación Limpia por Capas)
@@ -130,6 +138,7 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
   - `rentabilidad/rentabilidad.component.ts`: Corrección del bug `p_clear_owner_account` usando `initialOriginOwnerAccountId`, nueva tabla consolidada de `v_operation_profitability`, eliminación de mención visible a `PostgreSQL` (`BUG-01`) y uso de `getRoleLabel()` en `currentRoleLabel` (`BUG-02`).
   - `caja/caja.component.ts` (corrección QA `BUG-01`): Eliminación de mención visible a `PostgreSQL` en nota referencial de vista previa.
   - `cortes/cortes.component.ts`: Incorporación de `snapshot_operating_expenses_usdt` en tarjetas de cortes cerrados y exportación Excel.
+    - Separa gastos operativos pendientes de otros egresos y agrega navegación directa a Caja para corregir un gasto operativo pendiente.
   - `audit/audit.component.ts`: Etiquetas en español para módulos del nuevo núcleo e interpretación clara de `financial_revisions`, confirmaciones `✅` y reversiones.
 
 ---
@@ -149,6 +158,10 @@ Métodos en `src/app/services/supabase.service.ts` encapsulando `@supabase/supab
 - **Evidencias de cumplimiento de CA-FE-01..CA-FE-07:**
   - Compilación de producción `ng build` exitosa sin errores ni advertencias bloqueantes.
   - Paridad 1:1 verificada entre `01-backend-odd.md`, `15_nucleo_multipago_multisalida_correccion_integral.sql`, `accounting.models.ts` y `supabase.service.ts`.
+  - Separación visible implementada en `/caja`: filtros `Todos`, `Gastos operativos` y `Gastos normales`.
+  - Modal de corrección limita las categorías de un gasto operativo a las cuatro categorías operativas y excluye esas categorías de los movimientos normales.
+  - `/cortes` permite editar directamente desde la bandeja de gastos operativos pendientes mediante navegación a `/caja?editEntryId=<id>`.
+  - `npm.cmd run build`: PASS con aplicación Angular compilada.
 - **Hand-off para el Agente QA (`qa-functional`):**
   - **Rutas y flujos listos para probar:**
     1. `/atencion`: Crear operación con 2 pagos (`COP` + `USD-USA`) y 2 salidas con asignación M:N; verificar estado `⏳ Pendiente de confirmar`.
