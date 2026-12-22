@@ -43,7 +43,6 @@ type ControlTab =
   | 'transfer'
   | 'remittance'
   | 'rates'
-  | 'confirm'
   | 'universal'
   | 'integral';
 
@@ -184,42 +183,6 @@ interface NonVesOrderQueueItem {
             "
           >
             5. Envío Control (ATC)
-          </button>
-
-          <button
-            type="button"
-            (click)="activeTab.set('confirm')"
-            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
-            [ngClass]="
-              activeTab() === 'confirm'
-                ? 'bg-white border-emerald-600 text-emerald-700'
-                : 'border-transparent text-slate-600 hover:text-slate-800'
-            "
-          >
-            ✅ Confirmar Pagos
-            @if (pendingVerificationPayments().length > 0) {
-              <span class="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-rose-100 text-rose-800">
-                {{ pendingVerificationPayments().length }}
-              </span>
-            }
-          </button>
-
-          <button
-            type="button"
-            (click)="activeTab.set('universal')"
-            class="px-4 py-2 text-sm font-medium rounded-t-lg border-b-2 transition"
-            [ngClass]="
-              activeTab() === 'universal'
-                ? 'bg-white border-amber-600 text-amber-700'
-                : 'border-transparent text-slate-600 hover:text-slate-800'
-            "
-          >
-            🌐 Ejecutor Universal
-            @if (universalQueue().length > 0) {
-              <span class="ml-1.5 px-1.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800">
-                {{ universalQueue().length }}
-              </span>
-            }
           </button>
 
         </div>
@@ -1172,72 +1135,6 @@ interface NonVesOrderQueueItem {
                 </table>
               </div>
             </div>
-          } @else if (activeTab() === 'confirm') {
-            <div class="space-y-4">
-              <div>
-                <h3 class="text-base font-semibold text-slate-800">
-                  Bandeja de Pagos por Confirmar (⏳ → ✅)
-                </h3>
-                <p class="text-xs text-slate-500">
-                  Verifica en banco que el dinero ingresó realmente y confirma en un clic para habilitar los envíos.
-                </p>
-              </div>
-
-              @if (pendingVerificationPayments().length === 0) {
-                <div class="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-sm text-slate-500">
-                  No hay pagos pendientes de confirmación bancaria.
-                </div>
-              } @else {
-                <div class="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table class="w-full text-sm text-left">
-                    <thead class="bg-slate-50 text-slate-600 border-b border-slate-200 text-xs">
-                      <tr>
-                        <th class="px-4 py-3">Expediente</th>
-                        <th class="px-4 py-3">Fecha Comprobante</th>
-                        <th class="px-4 py-3">Cuenta Receptora</th>
-                        <th class="px-4 py-3">Referencia</th>
-                        <th class="px-4 py-3 text-right">Monto Recibido</th>
-                        <th class="px-4 py-3 text-right">Equiv. USDT</th>
-                        <th class="px-4 py-3 text-center">Acción</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-200">
-                      @for (pay of pendingVerificationPayments(); track pay.payment_id) {
-                        <tr class="hover:bg-slate-50">
-                          <td class="px-4 py-3 font-mono text-xs font-semibold text-slate-800">
-                            {{ pay.operation_code }}
-                          </td>
-                          <td class="px-4 py-3 text-xs text-slate-600">{{ pay.voucher_date }}</td>
-                          <td class="px-4 py-3 text-xs text-slate-700">
-                            {{ pay.owner_account_name || 'Sin cuenta' }}
-                            <span class="text-slate-400">({{ pay.currency_code }})</span>
-                          </td>
-                          <td class="px-4 py-3 text-xs font-mono text-slate-600">
-                            {{ pay.voucher_reference || '—' }}
-                          </td>
-                          <td class="px-4 py-3 text-right font-mono font-semibold text-slate-800">
-                            {{ pay.amount_received | number: '1.2-4' }} {{ pay.currency_code }}
-                          </td>
-                          <td class="px-4 py-3 text-right font-mono text-xs text-slate-600">
-                            {{ pay.usdt_equivalent | number: '1.2-4' }} USDT
-                          </td>
-                          <td class="px-4 py-3 text-center">
-                            <button
-                              type="button"
-                              (click)="confirmBankPayment(pay)"
-                              [disabled]="saving()"
-                              class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-50"
-                            >
-                              Confirmar ✅
-                            </button>
-                          </td>
-                        </tr>
-                      }
-                    </tbody>
-                  </table>
-                </div>
-              }
-            </div>
           } @else if (activeTab() === 'universal') {
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div class="lg:col-span-7 space-y-3">
@@ -2183,14 +2080,10 @@ export class CajaComponent implements OnInit {
   readonly editSaving = signal(false);
   readonly editError = signal('');
 
-  // Nuevas bandejas: Confirmación ✅ y Ejecutor Universal
+  // Cola de ejecuciones solicitadas desde el Centro Financiero
   readonly allActivePayments = signal<PaymentBalanceView[]>([]);
   readonly universalQueue = signal<DisbursementQueueItem[]>([]);
   readonly recentExecutions = signal<DisbursementExecution[]>([]);
-
-  readonly pendingVerificationPayments = computed(() =>
-    this.allActivePayments().filter((p) => p.verification_status === 'PENDING_VERIFICATION')
-  );
 
   readonly univDisbursementId = signal<string | null>(null);
   readonly univOwnerAccountId = signal<string>('');
@@ -3326,23 +3219,6 @@ export class CajaComponent implements OnInit {
     } finally {
       this.editSaving.set(false);
     }
-  }
-
-  async confirmBankPayment(pay: PaymentBalanceView): Promise<void> {
-    this.saving.set(true);
-    this.errorMessage.set('');
-    this.successMessage.set('');
-    const { data, error } = await this.supabase.confirmOperationPayment({
-      p_payment_id: pay.payment_id,
-      p_notes: `Confirmación bancaria ✅ desde Caja (${pay.operation_code})`,
-    });
-    this.saving.set(false);
-    if (error || !data) {
-      this.errorMessage.set(error?.message ?? 'No se pudo confirmar el pago.');
-      return;
-    }
-    this.successMessage.set(`Pago de ${pay.amount_received} ${pay.currency_code} confirmado (✅).`);
-    await this.loadAll();
   }
 
   selectUniversalItem(item: DisbursementQueueItem): void {
