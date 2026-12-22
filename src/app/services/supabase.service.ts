@@ -102,6 +102,7 @@ export interface CashLedgerFilter {
   orderIds?: string[];
   categories?: CashCategory[];
   includeReversed?: boolean;
+  operationDate?: string;
   limit?: number;
   offset?: number;
 }
@@ -407,6 +408,10 @@ export class SupabaseService {
 
     if (filters.categories && filters.categories.length > 0) {
       query = query.in('category', filters.categories);
+    }
+
+    if (filters.operationDate) {
+      query = query.eq('operation_date', filters.operationDate);
     }
 
     const { data, error } = await query;

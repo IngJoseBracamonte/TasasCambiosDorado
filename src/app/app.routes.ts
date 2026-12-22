@@ -52,7 +52,7 @@ export const routes: Routes = [
   {
     path: 'rentabilidad',
     component: RentabilidadComponent,
-    canActivate: [roleGuard(['admin', 'operador_control'])],
+    canActivate: [roleGuard(['admin', 'operador_control', 'atencion_cliente'])],
   },
   {
     path: 'audit',

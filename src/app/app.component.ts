@@ -20,7 +20,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   {
     label: 'Rentabilidad',
     path: '/rentabilidad',
-    roles: ['admin', 'operador_control'],
+    roles: ['admin', 'operador_control', 'atencion_cliente'],
   },
   { label: 'Auditoría', path: '/audit', roles: ['admin'] },
   {

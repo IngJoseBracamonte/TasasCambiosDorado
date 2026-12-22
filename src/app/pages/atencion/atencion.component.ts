@@ -3,6 +3,7 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BinanceAccount,
+  CashLedgerEntry,
   ClientOperation,
   CommercialQuoteMode,
   CreateOperationAllocationInput,
@@ -93,6 +94,33 @@ interface DraftAllocationRow {
         </div>
       }
 
+      <!-- Pestañas de navegación -->
+      <div class="flex items-center gap-2 border-b border-slate-200">
+        <button
+          type="button"
+          (click)="activeTab.set('operaciones')"
+          class="px-4 py-2.5 text-sm font-semibold border-b-2 transition"
+          [class.border-amber-500]="activeTab() === 'operaciones'"
+          [class.text-amber-700]="activeTab() === 'operaciones'"
+          [class.border-transparent]="activeTab() !== 'operaciones'"
+          [class.text-slate-500]="activeTab() !== 'operaciones'"
+        >
+          Operaciones
+        </button>
+        <button
+          type="button"
+          (click)="activeTab.set('ingresos')"
+          class="px-4 py-2.5 text-sm font-semibold border-b-2 transition"
+          [class.border-amber-500]="activeTab() === 'ingresos'"
+          [class.text-amber-700]="activeTab() === 'ingresos'"
+          [class.border-transparent]="activeTab() !== 'ingresos'"
+          [class.text-slate-500]="activeTab() !== 'ingresos'"
+        >
+          Ingresos por Cuenta ({{ filteredIncomeEntries().length }})
+        </button>
+      </div>
+
+      @if (activeTab() === 'operaciones') {
       <!-- Formulario Multipago + Multisalida + Asignación M:N -->
       <form
         (ngSubmit)="submitOperation()"
@@ -708,6 +736,119 @@ interface DraftAllocationRow {
           </div>
         }
       </div>
+      }
+
+      @if (activeTab() === 'ingresos') {
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 class="text-lg font-semibold text-slate-800">Ingresos por Cuenta</h2>
+              <p class="text-xs text-slate-500">
+                Consulta de ingresos registrados en caja por cada cuenta receptora (solo lectura).
+              </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              @for (tot of incomeTotalsByCurrency(); track tot.currency) {
+                <span class="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-mono font-semibold">
+                  {{ tot.currency }}: {{ tot.total | number: '1.2-4' }}
+                </span>
+              }
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label for="income-account-filter" class="block text-xs font-medium text-slate-700 mb-1">
+                Filtrar por Cuenta
+              </label>
+              <select
+                id="income-account-filter"
+                [ngModel]="selectedIncomeOwnerAccountId()"
+                (ngModelChange)="selectedIncomeOwnerAccountId.set($event)"
+                name="incomeAccountFilter"
+                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Todas las cuentas</option>
+                @for (oa of ownerAccounts(); track oa.id) {
+                  <option [value]="oa.id">{{ oa.account_name }} — {{ oa.owner_name }} ({{ oa.account_code }})</option>
+                }
+              </select>
+            </div>
+
+            <div>
+              <label for="income-date-filter" class="block text-xs font-medium text-slate-700 mb-1">
+                Filtrar por Fecha
+              </label>
+              <input
+                id="income-date-filter"
+                type="date"
+                [ngModel]="selectedIncomeDate()"
+                (ngModelChange)="selectedIncomeDate.set($event)"
+                name="incomeDateFilter"
+                class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div class="flex items-end">
+              <button
+                type="button"
+                (click)="clearIncomeFilters()"
+                class="px-3.5 py-2 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-sm font-medium transition"
+              >
+                Limpiar filtros
+              </button>
+            </div>
+          </div>
+
+          @if (filteredIncomeEntries().length === 0) {
+            <div class="p-8 text-center rounded-xl border border-dashed border-slate-200 text-slate-500 text-sm">
+              No hay ingresos registrados para los filtros seleccionados.
+            </div>
+          } @else {
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm text-left">
+                <thead class="text-xs uppercase text-slate-500 bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th class="px-3 py-2.5">Fecha</th>
+                    <th class="px-3 py-2.5">Cuenta</th>
+                    <th class="px-3 py-2.5">Moneda</th>
+                    <th class="px-3 py-2.5">Categoría</th>
+                    <th class="px-3 py-2.5 text-right">Monto</th>
+                    <th class="px-3 py-2.5">Referencia / Comentario</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  @for (entry of filteredIncomeEntries(); track entry.id) {
+                    <tr class="hover:bg-slate-50/70">
+                      <td class="px-3 py-2.5 font-mono text-xs text-slate-700 whitespace-nowrap">
+                        {{ entry.operation_date }}
+                      </td>
+                      <td class="px-3 py-2.5 text-xs text-slate-800 font-medium">
+                        {{ ownerAccountLabel(entry.owner_account_id) }}
+                      </td>
+                      <td class="px-3 py-2.5 font-mono text-xs font-semibold text-slate-700">
+                        {{ entry.account_code }}
+                      </td>
+                      <td class="px-3 py-2.5 text-xs">
+                        <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium">
+                          {{ entry.category }}
+                        </span>
+                      </td>
+                      <td class="px-3 py-2.5 text-right font-mono text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                        +{{ entry.amount | number: '1.2-4' }}
+                      </td>
+                      <td class="px-3 py-2.5 text-xs text-slate-600 max-w-xs truncate" [title]="entry.notes ?? ''">
+                        {{ entry.notes || '—' }}
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </div>
+      }
     </div>
   `,
 })
@@ -725,6 +866,10 @@ export class AtencionComponent implements OnInit {
   readonly operations = signal<ClientOperation[]>([]);
   readonly paymentBalances = signal<PaymentBalanceView[]>([]);
   readonly disbursements = signal<DisbursementQueueItem[]>([]);
+  readonly incomeEntries = signal<CashLedgerEntry[]>([]);
+  readonly activeTab = signal<'operaciones' | 'ingresos'>('operaciones');
+  readonly selectedIncomeOwnerAccountId = signal<string>('');
+  readonly selectedIncomeDate = signal<string>('');
   readonly loading = signal(false);
   readonly saving = signal(false);
   readonly errorMessage = signal('');
@@ -744,6 +889,27 @@ export class AtencionComponent implements OnInit {
   readonly sendableCurrencies = computed(() =>
     this.accounts().filter((a) => a.can_send)
   );
+  readonly filteredIncomeEntries = computed(() => {
+    const accountId = this.selectedIncomeOwnerAccountId();
+    const date = this.selectedIncomeDate();
+    return this.incomeEntries().filter((entry) => {
+      if (accountId && entry.owner_account_id !== accountId) {
+        return false;
+      }
+      if (date && entry.operation_date !== date) {
+        return false;
+      }
+      return true;
+    });
+  });
+  readonly incomeTotalsByCurrency = computed(() => {
+    const totals = new Map<string, number>();
+    for (const entry of this.filteredIncomeEntries()) {
+      const prev = totals.get(entry.account_code) ?? 0;
+      totals.set(entry.account_code, roundToDecimals(prev + Number(entry.amount), 4));
+    }
+    return Array.from(totals.entries()).map(([currency, total]) => ({ currency, total }));
+  });
 
   constructor() {
     this.resetForm();
@@ -757,12 +923,13 @@ export class AtencionComponent implements OnInit {
     this.loading.set(true);
     this.errorMessage.set('');
 
-    const [accountsRes, ownerAccountsRes, opsRes, payRes, disbRes] = await Promise.all([
+    const [accountsRes, ownerAccountsRes, opsRes, payRes, disbRes, incomeRes] = await Promise.all([
       this.supabase.getBinanceAccounts(),
       this.supabase.getOwnerAccounts(),
       this.supabase.getClientOperations(60),
       this.supabase.getPaymentBalances({ limit: 80 }),
       this.supabase.getDisbursementQueue({ limit: 80 }),
+      this.supabase.getCashLedger({ entryType: 'INGRESO', limit: 200 }),
     ]);
 
     this.loading.set(false);
@@ -771,12 +938,28 @@ export class AtencionComponent implements OnInit {
       this.errorMessage.set(`Error cargando monedas: ${accountsRes.error.message}`);
       return;
     }
+    if (incomeRes.error) {
+      this.errorMessage.set(`Error cargando ingresos por cuenta: ${incomeRes.error.message}`);
+      return;
+    }
 
     this.accounts.set(accountsRes.data ?? []);
     this.ownerAccounts.set(ownerAccountsRes.data ?? []);
     this.operations.set(opsRes.data ?? []);
     this.paymentBalances.set(payRes.data ?? []);
     this.disbursements.set(disbRes.data ?? []);
+    this.incomeEntries.set(incomeRes.data ?? []);
+  }
+
+  ownerAccountLabel(ownerAccountId: string | null): string {
+    if (!ownerAccountId) return 'Sin cuenta asignada';
+    const found = this.ownerAccounts().find((oa) => oa.id === ownerAccountId);
+    return found ? `${found.account_name} — ${found.owner_name}` : 'Sin cuenta asignada';
+  }
+
+  clearIncomeFilters(): void {
+    this.selectedIncomeOwnerAccountId.set('');
+    this.selectedIncomeDate.set('');
   }
 
   compatibleOwnersForCurrency(currencyCode: string): OwnerAccount[] {
